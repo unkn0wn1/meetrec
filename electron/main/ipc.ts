@@ -17,6 +17,7 @@ import {
 } from '../domains/recording/stop-coordinator'
 import { sanitizeCaptureDeviceSelection } from '../domains/settings/capture-prefs'
 import type { DiagnosticsLogger } from '../domains/diagnostics/logger'
+import { redactLogText } from '../domains/diagnostics/redact'
 import type { SettingsService } from '../domains/settings/settings-service'
 import {
   IPC,
@@ -88,14 +89,17 @@ export function registerAppIpc(
   hooks: RecordingHooks = {},
   recovery: RecoveryNoticePort = { get: () => null, dismiss: () => undefined },
   probePort: CaptureProbePort = {},
-  logger?: DiagnosticsLogger
+  logger?: Pick<DiagnosticsLogger, 'warn'>
 ): void {
-  const logFailure = <T>(scope: string, action: string, work: () => Promise<T>): Promise<T> =>
+  const logFailure = <T>(
+    scope: string,
+    action: string,
+    work: () => Promise<T>,
+    meta?: Record<string, unknown>
+  ): Promise<T> =>
     work().catch((error: unknown) => {
-      logger?.warn(
-        scope,
-        `${action} failed: ${error instanceof Error ? error.message : String(error)}`
-      )
+      const message = redactLogText(error instanceof Error ? error.message : String(error))
+      logger?.warn(scope, `${action} failed: ${message}`, meta)
       throw error
     })
 
@@ -144,8 +148,14 @@ export function registerAppIpc(
   })
   ipcMain.handle(IPC.libraryTranscribe, async (event, id: unknown) => {
     const cleanId = requireRecordingId(id)
-    const detail = await withJobProgress(event, cleanId, 'transcribe', (report) =>
-      library.transcribe(cleanId, report)
+    const detail = await logFailure(
+      'library',
+      'library:transcribe',
+      () =>
+        withJobProgress(event, cleanId, 'transcribe', (report) =>
+          library.transcribe(cleanId, report)
+        ),
+      { recordingId: cleanId }
     )
     void hooks.afterTranscript?.(cleanId)
     await runAfterSavedHook(hooks, cleanId)
@@ -153,8 +163,14 @@ export function registerAppIpc(
   })
   ipcMain.handle(IPC.librarySummarize, async (event, id: unknown) => {
     const cleanId = requireRecordingId(id)
-    const detail = await withJobProgress(event, cleanId, 'summarize', (report) =>
-      library.summarize(cleanId, report)
+    const detail = await logFailure(
+      'library',
+      'library:summarize',
+      () =>
+        withJobProgress(event, cleanId, 'summarize', (report) =>
+          library.summarize(cleanId, report)
+        ),
+      { recordingId: cleanId }
     )
     void hooks.afterSummary?.(cleanId)
     await runAfterSavedHook(hooks, cleanId)
@@ -169,7 +185,7 @@ export function registerAppIpc(
     await library.delete(cleanId, { removeCloud })
     void hooks.afterDelete?.(cleanId)
   })
-  registerLibraryActionIpc(library)
+  registerLibraryActionIpc(library, logger)
   ipcMain.handle(IPC.settingsGet, (): Promise<SettingsStatus> => settings.status())
   ipcMain.handle(IPC.settingsSetVoiceDefault, (_event, provider: unknown) =>
     settings.setVoiceDefault(requireProviderId(provider))

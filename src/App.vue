@@ -7,7 +7,7 @@ import { useUpdaterStore } from '@/stores/updater'
 
 const settings = useSettingsStore()
 const updater = useUpdaterStore()
-useRecordingSessionStore()
+const recording = useRecordingSessionStore()
 
 function onFocus(): void {
   void settings.refresh()
@@ -16,6 +16,7 @@ function onFocus(): void {
 onMounted(() => {
   void settings.refreshAndValidate()
   void updater.refresh()
+  void recording.refresh()
   window.addEventListener('focus', onFocus)
 })
 

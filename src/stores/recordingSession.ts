@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type {
   AudioChannels,
   CaptureDeviceList,
@@ -9,6 +9,7 @@ import type {
   RecordingPhase
 } from '../../electron/shared/ipc-contract'
 import { formatDuration } from '../../electron/capture/duration'
+import { CONSENT_REMINDER_DURATION_MS } from '@/composables/useConsentReminder'
 import { useMeetrec } from '@/composables/useMeetrec'
 import { messageFrom } from '@/lib/errors'
 import {
@@ -16,9 +17,12 @@ import {
   initialSilenceWarningState,
   type SilenceWarningState
 } from '@/lib/recording-meters'
+import { useSettingsStore } from '@/stores/settings'
 
 export const useRecordingSessionStore = defineStore('recordingSession', () => {
+  const settings = useSettingsStore()
   const phase = ref<RecordingPhase>('idle')
+  const recordingId = ref<string | null>(null)
   const outPath = ref<string | null>(null)
   const startedAt = ref<string | null>(null)
   const captureMode = ref<CaptureMode | null>(null)
@@ -34,7 +38,81 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
   const warningState = ref<SilenceWarningState>(initialSilenceWarningState())
   const devices = ref<CaptureDeviceList | null>(null)
   const devicesLoading = ref(false)
+  const consentReminderVisible = ref(false)
+  const dismissedConsentRecordingId = ref<string | null>(null)
+  let activeConsentRecordingId: string | null = null
+  let consentTimer: ReturnType<typeof setTimeout> | null = null
   let ticker: ReturnType<typeof setInterval> | null = null
+
+  function clearConsentTimer(): void {
+    if (consentTimer !== null) {
+      clearTimeout(consentTimer)
+      consentTimer = null
+    }
+  }
+
+  function currentConsentRecordingKey(): string | null {
+    if (phase.value !== 'recording') return null
+    return recordingId.value ?? outPath.value ?? startedAt.value ?? '__active__'
+  }
+
+  function syncConsentReminder(): void {
+    if (phase.value === 'idle') {
+      clearConsentTimer()
+      consentReminderVisible.value = false
+      activeConsentRecordingId = null
+      dismissedConsentRecordingId.value = null
+      return
+    }
+    const activeKey = currentConsentRecordingKey()
+    if (!activeKey || !settings.showConsentReminder) {
+      clearConsentTimer()
+      consentReminderVisible.value = false
+      activeConsentRecordingId = null
+      return
+    }
+    if (dismissedConsentRecordingId.value === activeKey) {
+      clearConsentTimer()
+      consentReminderVisible.value = false
+      activeConsentRecordingId = null
+      return
+    }
+    if (activeConsentRecordingId === activeKey && consentReminderVisible.value) {
+      return
+    }
+    clearConsentTimer()
+    activeConsentRecordingId = activeKey
+    consentReminderVisible.value = true
+    consentTimer = setTimeout(() => {
+      consentTimer = null
+      dismissedConsentRecordingId.value = activeKey
+      consentReminderVisible.value = false
+      activeConsentRecordingId = null
+    }, CONSENT_REMINDER_DURATION_MS)
+  }
+
+  function dismissConsentReminder(): void {
+    clearConsentTimer()
+    const key = activeConsentRecordingId ?? currentConsentRecordingKey()
+    if (key) dismissedConsentRecordingId.value = key
+    consentReminderVisible.value = false
+    activeConsentRecordingId = null
+  }
+
+  watch(
+    () =>
+      [
+        phase.value,
+        recordingId.value,
+        outPath.value,
+        startedAt.value,
+        settings.showConsentReminder
+      ] as const,
+    () => {
+      syncConsentReminder()
+    },
+    { immediate: true }
+  )
 
   const isRecording = computed(() => phase.value === 'recording')
   const isStopping = computed(() => phase.value === 'stopping')
@@ -72,6 +150,7 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
 
   function applyStatus(status: {
     phase: RecordingPhase
+    recordingId?: string | null
     outPath: string | null
     startedAt: string | null
     captureMode: CaptureMode | null
@@ -82,6 +161,10 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     unsupportedReason: string | null
   }): void {
     const wasRecording = phase.value === 'recording'
+    recordingId.value =
+      status.phase === 'idle'
+        ? null
+        : (status.recordingId ?? status.outPath ?? status.startedAt ?? recordingId.value)
     phase.value = status.phase
     outPath.value = status.outPath
     startedAt.value = status.startedAt
@@ -191,12 +274,13 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     error.value = null
     try {
       const result = await useMeetrec().recording.start()
-      phase.value = 'recording'
+      recordingId.value = result.recordingId ?? result.outPath
       outPath.value = result.outPath
       captureMode.value = result.captureMode
       audioChannels.value = result.audioChannels ?? null
       note.value = result.note
       startedAt.value = new Date().toISOString()
+      phase.value = 'recording'
       warningState.value = initialSilenceWarningState()
       startTicker()
     } catch (caught) {
@@ -213,6 +297,7 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
       const result = await useMeetrec().recording.stop()
       stopTicker()
       resetLevelsAndWarnings()
+      recordingId.value = null
       phase.value = 'idle'
       outPath.value = result.outPath
       captureMode.value = result.captureMode
@@ -227,6 +312,7 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
 
   return {
     phase,
+    recordingId,
     outPath,
     startedAt,
     captureMode,
@@ -244,11 +330,14 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     hasMeetingTrack,
     devices,
     devicesLoading,
+    consentReminderVisible,
+    dismissedConsentRecordingId,
     isRecording,
     isStopping,
     isFinalizing,
     isSaving,
     clearError,
+    dismissConsentReminder,
     refresh,
     refreshDevices,
     startProbe,

@@ -4,16 +4,11 @@ import type { CaptureDeviceSelection } from '../../electron/shared/ipc-contract'
 import AppShell from '@/components/AppShell.vue'
 import ConsentReminderStrip from '@/components/ConsentReminderStrip.vue'
 import RecordingBar from '@/components/RecordingBar.vue'
-import { useConsentReminder } from '@/composables/useConsentReminder'
 import { useRecordingSessionStore } from '@/stores/recordingSession'
 import { useSettingsStore } from '@/stores/settings'
 
 const session = useRecordingSessionStore()
 const settings = useSettingsStore()
-const consentReminder = useConsentReminder({
-  isRecording: () => session.isRecording,
-  enabled: () => settings.showConsentReminder
-})
 
 let mounted = false
 
@@ -71,7 +66,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <AppShell title="Record">
+  <AppShell title="Record" inline-consent>
     <div class="flex w-full max-w-2xl flex-col gap-4">
       <div class="flex items-center justify-between gap-3">
         <p class="text-sm text-muted-foreground">
@@ -124,8 +119,8 @@ onUnmounted(() => {
       />
 
       <ConsentReminderStrip
-        :visible="consentReminder.visible.value"
-        @dismiss="consentReminder.dismiss()"
+        :visible="session.consentReminderVisible"
+        @dismiss="session.dismissConsentReminder()"
       />
 
       <p

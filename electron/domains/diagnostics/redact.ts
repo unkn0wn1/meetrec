@@ -5,13 +5,15 @@ const AUTH_HEADER_RE = /(\bauthorization\b\s*[:=]\s*)(?:(?:bearer|basic|token)\s
 const BEARER_RE = /(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
 const API_KEY_PREFIX_RE =
-  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{10,}|xai-[A-Za-z0-9_-]{10,}|ya29\.[A-Za-z0-9._-]{10,}|AIza[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,})\b/g
+  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{10,}|xai-[A-Za-z0-9_-]{10,}|ya29\.[A-Za-z0-9._-]{10,}|AIza[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|mr_rt_[A-Za-z0-9._-]+)\b/g
+const GOOGLE_REFRESH_TOKEN_RE = /(?<![A-Za-z0-9_-])1\/\/[A-Za-z0-9._-]+/g
 const JSON_SECRET_RE =
   /("(?:access_token|refresh_token|id_token|client_secret|api_key|apiKey|secret|password|token|authorization)"\s*:\s*")([^"]*)(")/gi
 const KV_SECRET_RE =
   /(\b(?:access_token|refresh_token|id_token|client_secret|api_key|apiKey|secret|password|code_verifier)\s*[=:]\s*)([^\s&"',;}\]]+)/gi
 const OAUTH_QUERY_RE =
   /([?&](?:code|state|access_token|refresh_token|id_token|token|client_secret|code_verifier|session_state)=)([^&#\s"']+)/gi
+const BARE_OAUTH_PARAM_RE = /(\b(?:code|state)=)([^\s&#"',;}\]]+)/gi
 
 export function redactLogText(input: string): string {
   return input
@@ -19,8 +21,10 @@ export function redactLogText(input: string): string {
     .replace(BEARER_RE, '$1[REDACTED]')
     .replace(JWT_RE, '[REDACTED_JWT]')
     .replace(API_KEY_PREFIX_RE, '[REDACTED_KEY]')
+    .replace(GOOGLE_REFRESH_TOKEN_RE, '[REDACTED_KEY]')
     .replace(JSON_SECRET_RE, '$1[REDACTED]$3')
     .replace(OAUTH_QUERY_RE, '$1[REDACTED]')
+    .replace(BARE_OAUTH_PARAM_RE, '$1[REDACTED]')
     .replace(KV_SECRET_RE, '$1[REDACTED]')
     .replace(/\r\n|\r|\n/g, ' | ')
 }

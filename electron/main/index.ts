@@ -142,7 +142,7 @@ app.whenReady().then(() => {
     }
   })
   const controller = new RecordingController()
-  const hooks: RecordingHooks = {}
+  const hooks: RecordingHooks = { logger }
   const stopActiveRecording = (): Promise<unknown> => stopRecording(controller, hooks)
   const flushActiveRecording = async (): Promise<void> => {
     await controller.waitForStart()

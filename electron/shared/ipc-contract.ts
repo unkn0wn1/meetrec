@@ -150,6 +150,7 @@ export const IPC = {
 
 export interface RecordingStatus {
   phase: RecordingPhase
+  recordingId?: string | null
   outPath: string | null
   startedAt: string | null
   captureMode: CaptureMode | null
@@ -164,6 +165,7 @@ export interface RecordingStatus {
 }
 
 export interface RecordingStartResult {
+  recordingId?: string
   outPath: string
   captureMode: CaptureMode
   audioChannels?: AudioChannels

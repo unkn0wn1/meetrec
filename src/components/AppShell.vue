@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import BrandMark from '@/components/BrandMark.vue'
+import ConsentReminderStrip from '@/components/ConsentReminderStrip.vue'
 import MeetingSearchDialog from '@/components/MeetingSearchDialog.vue'
 import ModeNav from '@/components/ModeNav.vue'
 import RecordingAlertBanner from '@/components/RecordingAlertBanner.vue'
 import UpdateBanner from '@/components/UpdateBanner.vue'
+import { useRecordingSessionStore } from '@/stores/recordingSession'
 
 defineProps<{
   title?: string
+  inlineConsent?: boolean
 }>()
+
+const recording = useRecordingSessionStore()
 </script>
 
 <template>
@@ -24,6 +29,11 @@ defineProps<{
     </header>
     <RecordingAlertBanner />
     <UpdateBanner />
+    <ConsentReminderStrip
+      v-if="!inlineConsent"
+      :visible="recording.consentReminderVisible"
+      @dismiss="recording.dismissConsentReminder()"
+    />
     <slot />
     <MeetingSearchDialog />
   </main>
