@@ -41,6 +41,10 @@ export type LibraryMp3Encode = (wavPath: string, mp3Path: string) => Promise<voi
 
 export interface LibraryEncodeOptions {
   encode?: LibraryMp3Encode
+  excludeRecordingId?: string | null
+  getActiveRecordingId?: () => string | null
+  /** Set false to skip synchronous WAV migration (e.g., Library IPC reads). */
+  migrate?: boolean
 }
 
 export async function scanRecordings(
@@ -48,8 +52,10 @@ export async function scanRecordings(
   options?: LibraryEncodeOptions
 ): Promise<StoredRecording[]> {
   await mkdir(recordingsDir, { recursive: true })
-  await migrateFlatWavs(recordingsDir)
-  await migrateLibraryWavs(recordingsDir, options?.encode ?? encodeWavToLibraryMp3)
+  if (options?.migrate !== false) {
+    await migrateFlatWavs(recordingsDir)
+    await migrateLibraryWavs(recordingsDir, options)
+  }
   const entries = await readdir(recordingsDir, { withFileTypes: true })
   const stored: StoredRecording[] = []
   for (const entry of entries) {
@@ -66,8 +72,10 @@ export async function loadRecording(
   id: string,
   options?: LibraryEncodeOptions
 ): Promise<StoredRecording | null> {
-  await migrateFlatWavs(recordingsDir)
-  await migrateLibraryWavs(recordingsDir, options?.encode ?? encodeWavToLibraryMp3)
+  if (options?.migrate !== false) {
+    await migrateFlatWavs(recordingsDir)
+    await migrateLibraryWavs(recordingsDir, options)
+  }
   return loadFolder(recordingsDir, id)
 }
 
@@ -143,7 +151,10 @@ export async function migrateFlatWavs(recordingsDir: string): Promise<string[]> 
   return moved
 }
 
-async function migrateLibraryWavs(recordingsDir: string, encode: LibraryMp3Encode): Promise<void> {
+export async function migrateLibraryWavs(
+  recordingsDir: string,
+  options?: LibraryEncodeOptions
+): Promise<void> {
   let names: string[]
   try {
     names = await readdir(recordingsDir)
@@ -151,10 +162,11 @@ async function migrateLibraryWavs(recordingsDir: string, encode: LibraryMp3Encod
     return
   }
   for (const name of names) {
+    if (isExcludedRecording(name, options)) continue
     const layout = recordingLayout(recordingsDir, name)
     const info = await stat(layout.dir).catch(() => null)
     if (!info?.isDirectory()) continue
-    await migrateLibraryFolder(recordingsDir, name, encode)
+    await migrateLibraryFolder(recordingsDir, name, options)
   }
 }
 
@@ -162,8 +174,10 @@ async function migrateLibraryWavs(recordingsDir: string, encode: LibraryMp3Encod
 export async function migrateLibraryFolder(
   recordingsDir: string,
   id: string,
-  encode: LibraryMp3Encode = encodeWavToLibraryMp3
+  encodeOrOptions?: LibraryMp3Encode | LibraryEncodeOptions
 ): Promise<void> {
+  const options = normalizeEncodeOptions(encodeOrOptions)
+  if (isExcludedRecording(id, options)) return
   const meta = await readMeta(recordingsDir, id)
   if (!meta) return
   const layout = recordingLayout(recordingsDir, id)
@@ -171,6 +185,7 @@ export async function migrateLibraryFolder(
   const mp3Size = await byteSize(layout.audioPath)
   const wavSize = await byteSize(layout.captureAudioPath)
   if (mp3Size !== null && mp3Size > 0) {
+    if (isExcludedRecording(id, options)) return
     await rm(layout.captureAudioPath, { force: true }).catch(() => undefined)
     await rm(partial, { force: true }).catch(() => undefined)
     await rememberMp3(recordingsDir, meta)
@@ -178,8 +193,15 @@ export async function migrateLibraryFolder(
   }
   if (mp3Size === 0) await rm(layout.audioPath, { force: true }).catch(() => undefined)
   if (wavSize !== null && wavSize > 0) {
+    if (isExcludedRecording(id, options)) return
     try {
-      await encode(layout.captureAudioPath, layout.audioPath)
+      if (options.encode) {
+        await options.encode(layout.captureAudioPath, layout.audioPath)
+      } else {
+        await encodeWavToLibraryMp3(layout.captureAudioPath, layout.audioPath, {
+          shouldDeleteWav: () => !isExcludedRecording(id, options)
+        })
+      }
     } catch {
       return
     }
@@ -188,6 +210,22 @@ export async function migrateLibraryFolder(
     return
   }
   await rm(partial, { force: true }).catch(() => undefined)
+}
+
+function normalizeEncodeOptions(
+  encodeOrOptions?: LibraryMp3Encode | LibraryEncodeOptions
+): LibraryEncodeOptions {
+  if (typeof encodeOrOptions === 'function') {
+    return { encode: encodeOrOptions }
+  }
+  return encodeOrOptions ?? {}
+}
+
+function isExcludedRecording(id: string, options?: LibraryEncodeOptions): boolean {
+  if (!options) return false
+  if (options.excludeRecordingId && options.excludeRecordingId === id) return true
+  const active = options.getActiveRecordingId?.()
+  return Boolean(active && active === id)
 }
 
 async function rememberMp3(recordingsDir: string, meta: RecordingMeta): Promise<void> {

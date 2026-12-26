@@ -15,8 +15,12 @@ xAI sign-in uses the public device-code client id `b1a00492-073a-47ea-816f-4c329
 
 - `contextIsolation: true`
 - `nodeIntegration: false`
-- Narrow preload API (`window.meetrec`)
-- Local renderer only. Do not load remote scripts.
+- `sandbox: true` on both the main window and calendar prompt window
+- Narrow preload API (`window.meetrec`) with runtime IPC argument validation in main
+- Strict `https:` allowlist for `shell.openExternal` (all `setWindowOpenHandler` calls deny popups and filter external URLs; OAuth links use the same helper)
+- `will-navigate` locked to the app's own local renderer origin (dev server in dev, packaged `index.html` in production)
+- `session.defaultSession.setPermissionRequestHandler` denies all permission requests by default
+- Local renderer only with strict production CSP (no `localhost` in packaged builds; Vite HMR localhost allowance is dev-only). Do not load remote scripts.
 
 ## Calendar OAuth (Google and Microsoft)
 

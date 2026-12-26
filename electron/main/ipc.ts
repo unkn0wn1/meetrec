@@ -2,29 +2,26 @@ import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { parseLibraryDeleteOptions } from '../domains/recording/delete-options'
 import { calendarSummary, type RecordingCalendarLink } from '../domains/recording/meta'
 import type { LibraryService } from '../domains/recording/library'
+import {
+  runAfterSavedHook,
+  stopRecording,
+  type RecordingHooks
+} from '../domains/recording/stop-coordinator'
 import type { SettingsService } from '../domains/settings/settings-service'
 import {
   IPC,
   type LibraryDetail,
   type LibraryJobKind,
   type LibraryJobProgress,
-  type ProviderId,
   type ProviderRole,
   type RecordingMetaView,
-  type SetModelInput,
   type RecordingDestination,
-  type RecordingStopResult,
   type SettingsStatus
 } from '../shared/ipc-contract'
+import { parseSpeakerNames, requireProviderId, requireRecordingId } from './ipc-validation'
 import type { RecordingController } from './recording-controller'
 
-export interface RecordingHooks {
-  afterSaved?: (id: string) => Promise<void>
-  afterTranscript?: (id: string) => void
-  afterSummary?: (id: string) => void
-  afterSpeakers?: (id: string) => void
-  afterDelete?: (id: string) => void
-}
+export { stopRecording, type RecordingHooks }
 
 export function registerAppIpc(
   controller: RecordingController,
@@ -36,74 +33,74 @@ export function registerAppIpc(
   ipcMain.handle(IPC.recordingStop, () => stopRecording(controller, hooks))
   ipcMain.handle(IPC.recordingStatus, () => controller.status())
   ipcMain.handle(IPC.libraryList, () => library.list())
-  ipcMain.handle(IPC.libraryDetail, (_event, id: string) => library.detail(id).then(toDetailView))
-  ipcMain.handle(IPC.librarySpeakers, async (_event, id: string, names: Record<string, string>) => {
-    const meta = await library.updateSpeakers(id, names)
-    if (typeof id === 'string') void hooks.afterSpeakers?.(id)
+  ipcMain.handle(IPC.libraryDetail, async (_event, id: unknown) => {
+    const cleanId = requireRecordingId(id)
+    return toDetailView(await library.detail(cleanId))
+  })
+  ipcMain.handle(IPC.librarySpeakers, async (_event, id: unknown, names: unknown) => {
+    const cleanId = requireRecordingId(id)
+    const cleanNames = parseSpeakerNames(names)
+    const meta = await library.updateSpeakers(cleanId, cleanNames)
+    void hooks.afterSpeakers?.(cleanId)
     return toMetaView(meta)
   })
   ipcMain.handle(IPC.libraryTranscribe, async (event, id: unknown) => {
-    if (typeof id !== 'string') {
-      throw new Error('Unknown recording.')
-    }
-    const detail = await withJobProgress(event, id, 'transcribe', (report) =>
-      library.transcribe(id, report)
+    const cleanId = requireRecordingId(id)
+    const detail = await withJobProgress(event, cleanId, 'transcribe', (report) =>
+      library.transcribe(cleanId, report)
     )
-    void hooks.afterTranscript?.(id)
-    await runHook(hooks, id)
+    void hooks.afterTranscript?.(cleanId)
+    await runAfterSavedHook(hooks, cleanId)
     return toDetailView(detail)
   })
   ipcMain.handle(IPC.librarySummarize, async (event, id: unknown) => {
-    if (typeof id !== 'string') {
-      throw new Error('Unknown recording.')
-    }
-    const detail = await withJobProgress(event, id, 'summarize', (report) =>
-      library.summarize(id, report)
+    const cleanId = requireRecordingId(id)
+    const detail = await withJobProgress(event, cleanId, 'summarize', (report) =>
+      library.summarize(cleanId, report)
     )
-    void hooks.afterSummary?.(id)
-    await runHook(hooks, id)
+    void hooks.afterSummary?.(cleanId)
+    await runAfterSavedHook(hooks, cleanId)
     return toDetailView(detail)
   })
   ipcMain.handle(IPC.libraryDelete, async (_event, id: unknown, options: unknown) => {
-    if (typeof id !== 'string') {
-      throw new Error('Unknown recording.')
-    }
+    const cleanId = requireRecordingId(id)
     const { removeCloud } = parseLibraryDeleteOptions(options)
-    if (controller.recordingId() === id) {
+    if (controller.recordingId() === cleanId) {
       throw new Error('Stop the recording before deleting it.')
     }
-    await library.delete(id, { removeCloud })
-    void hooks.afterDelete?.(id)
+    await library.delete(cleanId, { removeCloud })
+    void hooks.afterDelete?.(cleanId)
   })
   ipcMain.handle(IPC.settingsGet, (): Promise<SettingsStatus> => settings.status())
-  ipcMain.handle(IPC.settingsSetVoiceDefault, (_event, provider: ProviderId) =>
-    settings.setVoiceDefault(provider)
+  ipcMain.handle(IPC.settingsSetVoiceDefault, (_event, provider: unknown) =>
+    settings.setVoiceDefault(requireProviderId(provider))
   )
-  ipcMain.handle(IPC.settingsSetAiDefault, (_event, provider: ProviderId) =>
-    settings.setAiDefault(provider)
+  ipcMain.handle(IPC.settingsSetAiDefault, (_event, provider: unknown) =>
+    settings.setAiDefault(requireProviderId(provider))
   )
-  ipcMain.handle(IPC.settingsSetModel, (_event, input: SetModelInput) => {
-    if (
-      !input ||
-      (input.role !== 'voice' && input.role !== 'ai') ||
-      typeof input.modelId !== 'string'
-    ) {
+  ipcMain.handle(IPC.settingsSetModel, (_event, input: unknown) => {
+    if (!input || typeof input !== 'object') {
       return Promise.reject(new Error('Choose a model.'))
     }
-    const role: ProviderRole = input.role
-    return settings.setModel(input.providerId, role, input.modelId)
+    const record = input as Record<string, unknown>
+    if ((record.role !== 'voice' && record.role !== 'ai') || typeof record.modelId !== 'string') {
+      return Promise.reject(new Error('Choose a model.'))
+    }
+    const providerId = requireProviderId(record.providerId)
+    const role: ProviderRole = record.role
+    return settings.setModel(providerId, role, record.modelId)
   })
-  ipcMain.handle(IPC.settingsTestProvider, (_event, provider: ProviderId) =>
-    settings.testProvider(provider)
+  ipcMain.handle(IPC.settingsTestProvider, (_event, provider: unknown) =>
+    settings.testProvider(requireProviderId(provider))
   )
-  ipcMain.handle(IPC.settingsSetXaiKey, (_event, key: string): Promise<SettingsStatus> => {
+  ipcMain.handle(IPC.settingsSetXaiKey, (_event, key: unknown): Promise<SettingsStatus> => {
     if (typeof key !== 'string') {
       return Promise.reject(new Error('Enter an xAI API key before saving.'))
     }
     return settings.setXaiKey(key)
   })
   ipcMain.handle(IPC.settingsClearXaiKey, (): Promise<SettingsStatus> => settings.clearXaiKey())
-  ipcMain.handle(IPC.settingsSetOpenAiKey, (_event, key: string): Promise<SettingsStatus> => {
+  ipcMain.handle(IPC.settingsSetOpenAiKey, (_event, key: unknown): Promise<SettingsStatus> => {
     if (typeof key !== 'string') {
       return Promise.reject(new Error('Enter an OpenAI API key before saving.'))
     }
@@ -138,15 +135,6 @@ export function registerAppIpc(
   })
 }
 
-export async function stopRecording(
-  controller: RecordingController,
-  hooks: RecordingHooks
-): Promise<RecordingStopResult> {
-  const result = await controller.stop()
-  await runHook(hooks, result.id)
-  return result
-}
-
 function parseSilenceAutoStop(input: unknown): { enabled: boolean; seconds: number } | null {
   if (!input || typeof input !== 'object') return null
   const record = input as Record<string, unknown>
@@ -178,15 +166,6 @@ async function withJobProgress<T>(
     })
   } finally {
     send(null)
-  }
-}
-
-async function runHook(hooks: RecordingHooks, id: string): Promise<void> {
-  try {
-    await hooks.afterSaved?.(id)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Upload failed.'
-    console.warn(message)
   }
 }
 

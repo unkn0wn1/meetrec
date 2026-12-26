@@ -1,4 +1,4 @@
-import { CALENDAR_END_GRACE_MS } from './constants'
+import { CALENDAR_END_GRACE_MS, CALENDAR_OVERTIME_EXTEND_MS } from './constants'
 import type { CalendarCore } from './deps'
 import { removeGoogleConnection } from './google-fetch'
 import { revokeGoogleRefresh } from './google-oauth'
@@ -41,7 +41,7 @@ export async function startOccurrence(core: CalendarCore, key: unknown): Promise
 }
 
 export async function startEvent(core: CalendarCore, event: CalendarEvent): Promise<void> {
-  if (core.deps.recording.status().phase === 'recording') {
+  if (core.deps.recording.status().phase !== 'idle') {
     throw new Error('Already recording.')
   }
   const started = await core.deps.recording.start({
@@ -66,7 +66,9 @@ export async function startEvent(core: CalendarCore, event: CalendarEvent): Prom
       ? {
           recordingId,
           stopAt: new Date(endsAt + CALENDAR_END_GRACE_MS).toISOString(),
-          occurrenceKey: event.occurrenceKey
+          occurrenceKey: event.occurrenceKey,
+          title: event.title,
+          overtimeNotifiedAt: null
         }
       : null
   await core.saveRuntime()
@@ -153,23 +155,56 @@ export async function disconnectGoogle(
 }
 
 export async function clearLinkedStop(core: CalendarCore): Promise<void> {
-  if (core.deps.recording.status().phase === 'recording') return
+  if (core.deps.recording.status().phase !== 'idle') return
   if (!core.memory.runtime.linkedStop) return
   core.memory.runtime.linkedStop = null
   await core.saveRuntime()
   await core.publish()
 }
 
+/**
+ * Emit an overtime notice instead of silently terminating an active meeting.
+ * The user can choose Stop & Save or Keep Recording (+15 min), while silence
+ * auto-stop handles an actually empty room.
+ */
 export async function runGraceStop(core: CalendarCore): Promise<void> {
   const link = core.memory.runtime.linkedStop
   if (!link) return
   const recordingId = core.deps.recording.recordingId()
-  core.memory.runtime.linkedStop = null
-  await core.saveRuntime()
-  if (!recordingId || recordingId !== link.recordingId) return
-  try {
-    await core.deps.recording.stop()
-  } catch {
-    // The link is already cleared, so the tick does not retry the stop.
+  if (!recordingId || recordingId !== link.recordingId) {
+    core.memory.runtime.linkedStop = null
+    await core.saveRuntime()
+    return
   }
+  if (link.overtimeNotifiedAt) return
+  core.memory.runtime.linkedStop = {
+    ...link,
+    overtimeNotifiedAt: new Date(core.deps.now()).toISOString()
+  }
+  await core.saveRuntime()
+  const label = link.title?.trim() || 'Meeting'
+  core.deps.onNotify({
+    title: `${label} ran past its end time`,
+    body: 'Still recording. Choose Stop & Save or Keep Recording (+15 min).'
+  })
+}
+
+export async function extendOvertime(
+  core: CalendarCore,
+  extendMs = CALENDAR_OVERTIME_EXTEND_MS
+): Promise<void> {
+  const link = core.memory.runtime.linkedStop
+  if (!link) return
+  const recordingId = core.deps.recording.recordingId()
+  if (!recordingId || recordingId !== link.recordingId) return
+  const now = core.deps.now()
+  const prior = Date.parse(link.stopAt)
+  const baseMs = Number.isNaN(prior) ? now : Math.max(now, prior)
+  core.memory.runtime.linkedStop = {
+    ...link,
+    stopAt: new Date(baseMs + extendMs).toISOString(),
+    overtimeNotifiedAt: null
+  }
+  await core.saveRuntime()
+  await core.publish()
 }

@@ -25,18 +25,18 @@
 
 ## Domains (keep separate)
 
-| Domain       | Owns                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| `recording`  | Folder layout, library scan, permanent local delete, start/stop, optional silence auto-stop |
-| `capture`    | OS audio backends only                                                                      |
-| `transcript` | STT document, diarization labels, speaker rename                                            |
-| `minutes`    | Summary prompt and `summary.md`                                                             |
-| `providers`  | xAI and OpenAI speech and chat (no UI widgets)                                              |
-| `settings`   | Voice default, AI default, secret bag, device-code session                                  |
-| `calendar`   | OAuth, 14-day poll of selected calendars, opt-out, prompt or auto-record, arm, grace stop   |
-| `cloud`      | Optional upload, and optional trash or recycle of those stored file ids                     |
-| `updater`    | GitHub Releases check, download snapshot, quit-to-install only while idle                   |
-| `search`     | qmd CLI, export markdown, `search.json`, model cache under userData                         |
+| Domain       | Owns                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `recording`  | Folder layout, library scan, background WAV→MP3 migration, permanent local delete, start/stop lifecycle, optional silence auto-stop |
+| `capture`    | OS audio backends only                                                                                                              |
+| `transcript` | STT document, diarization labels, speaker rename                                                                                    |
+| `minutes`    | Summary prompt and `summary.md`                                                                                                     |
+| `providers`  | xAI and OpenAI speech and chat (no UI widgets)                                                                                      |
+| `settings`   | Voice default, AI default, secret bag, device-code session                                                                          |
+| `calendar`   | OAuth, 14-day poll of selected calendars, opt-out, prompt or auto-record, arm, grace stop                                           |
+| `cloud`      | Optional upload, and optional trash or recycle of those stored file ids                                                             |
+| `updater`    | GitHub Releases check, download snapshot, quit-to-install only while idle                                                           |
+| `search`     | qmd CLI, export markdown, `search.json`, model cache under userData                                                                 |
 
 One domain, one folder. Cross-domain calls go through small facades or IPC handlers.
 
@@ -44,7 +44,7 @@ One domain, one folder. Cross-domain calls go through small facades or IPC handl
 
 One folder per recording (see [recorder-ui.md](recorder-ui.md)), under Electron `userData`:
 
-- `recordings/<id>/audio.mp3` — durable library audio. Start writes `audio.wav` in that folder; Stop encodes 96 kbps MP3 and deletes the WAV.
+- `recordings/<id>/audio.mp3` — durable library audio. Start writes `audio.wav` in that folder; Stop encodes 96 kbps MP3 and deletes the WAV. Legacy flat or unencoded WAVs migrate in a deduplicated background job that skips the active recording. Every stop path (IPC, tray, calendar, silence auto-stop, `powerMonitor`, and quit guard) runs through the unified `stopRecording` helper so `afterSaved` hooks (cloud upload and migration) always run.
 - `recordings/<id>/meta.json`
 - `recordings/<id>/transcript.json`
 - `recordings/<id>/summary.md`
@@ -56,4 +56,4 @@ One folder per recording (see [recorder-ui.md](recorder-ui.md)), under Electron 
 - Occurrence keys for newly fetched events include the account and calendar (`google:v2:…` or `microsoft:v2:<account>:…`). Older Microsoft keys without an account id still parse. Older keys in `calendar-state.json` are left as they are and will not match those events. The existing time prune drops them once the event is in the past.
 - `meta.json` `calendar` field: provider, occurrence, title, times, and invitee names and emails for a recording started from an event. Optional `uploads` records Drive file ids and OneDrive item ids. When delete confirm includes cloud copies, those file ids are trashed on Drive or recycled on OneDrive before the local folder is removed. A failed cloud delete leaves the folder in place.
 
-Playback loads audio through the `meetrec://` protocol. The renderer does not read those files itself.
+Playback streams audio through the `meetrec://` protocol with HTTP `206 Partial Content` Range support (`Accept-Ranges: bytes`) and a strict filename allowlist (`audio.mp3` / `audio.wav`). The renderer does not read those files itself.

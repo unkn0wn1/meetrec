@@ -47,6 +47,7 @@ export function registerCalendarIpc(calendar: CalendarService): void {
       calendarIds: record.calendarIds
     })
   })
+  ipcMain.handle(IPC.calendarExtendOvertime, () => calendar.extendOvertime())
 }
 
 function objectInput(value: unknown): Record<string, unknown> {

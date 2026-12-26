@@ -114,6 +114,10 @@ export const useCalendarStore = defineStore('calendar', () => {
     return run(() => useMeetrec().calendar.setRecord({ occurrenceKey, enabled, scope }))
   }
 
+  async function extendOvertime(): Promise<boolean> {
+    return run(() => useMeetrec().calendar.extendOvertime())
+  }
+
   if (typeof window !== 'undefined' && window.meetrec) {
     window.meetrec.calendar.onChanged(apply)
     void refresh()
@@ -135,6 +139,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     dismiss,
     arm,
     start,
-    setRecord
+    setRecord,
+    extendOvertime
   }
 })

@@ -39,6 +39,7 @@ const api: MeetrecApi = {
     list: () => ipcRenderer.invoke(IPC.calendarList),
     setRecord: (input) => ipcRenderer.invoke(IPC.calendarSetRecord, input),
     setCalendars: (input) => ipcRenderer.invoke(IPC.calendarSetCalendars, input),
+    extendOvertime: () => ipcRenderer.invoke(IPC.calendarExtendOvertime),
     onChanged: (listener) => subscribe<CalendarStatus>(IPC.calendarChanged, listener)
   },
   cloud: {

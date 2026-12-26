@@ -9,7 +9,7 @@ import type { CalendarRuntimeState } from './state-file'
 import type { TrayModel } from './tray-model'
 
 export interface RecordingPort {
-  status(): { phase: 'idle' | 'recording' }
+  status(): { phase: 'idle' | 'recording' | 'stopping' }
   recordingId(): string | null
   start(input?: {
     title?: string | null

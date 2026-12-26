@@ -4,6 +4,7 @@ import { access, stat } from 'node:fs/promises'
 import type { AudioCapture, CaptureMode, CaptureStartOptions, CaptureStopResult } from './types'
 import { durationMs } from './duration'
 import { resolveFfmpegBinary } from './ffmpeg-binary'
+import { attachExitMonitor, waitForStart } from './process-watch'
 import {
   monitorNameForSink,
   parseDefaultSink,
@@ -19,19 +20,29 @@ interface RunningCapture {
   startedAtMs: number
   captureMode: CaptureMode
   note: string | null
+  detachExitMonitor: () => void
 }
 
 export class LinuxCapture implements AudioCapture {
   private running: RunningCapture | null = null
   private readonly which: (bin: string) => Promise<boolean>
   private readonly runText: (cmd: string, args: string[]) => Promise<string>
+  private readonly spawnProcess: typeof spawn
+  private readonly resolveFfmpeg: () => Promise<string>
+  private readonly startGraceMs: number
 
   constructor(deps?: {
     which?: (bin: string) => Promise<boolean>
     runText?: (cmd: string, args: string[]) => Promise<string>
+    spawnProcess?: typeof spawn
+    resolveFfmpeg?: () => Promise<string>
+    startGraceMs?: number
   }) {
     this.which = deps?.which ?? defaultWhich
     this.runText = deps?.runText ?? defaultRunText
+    this.spawnProcess = deps?.spawnProcess ?? spawn
+    this.resolveFfmpeg = deps?.resolveFfmpeg ?? resolveFfmpegBinary
+    this.startGraceMs = deps?.startGraceMs ?? 400
   }
 
   async start(
@@ -40,7 +51,7 @@ export class LinuxCapture implements AudioCapture {
     if (this.running) {
       throw new Error('A recording is already in progress.')
     }
-    const ffmpeg = await resolveFfmpegBinary()
+    const ffmpeg = await this.resolveFfmpeg()
     if (!(await this.which('pactl'))) {
       throw new Error('pactl is not installed. PipeWire or PulseAudio is required.')
     }
@@ -49,27 +60,34 @@ export class LinuxCapture implements AudioCapture {
     const plan = planCapture(devices)
     const sampleRate = opts.sampleRate ?? SAMPLE_RATE
     const args = ffmpegArgs(plan, opts.outPath, sampleRate)
-    const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = this.spawnProcess(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] })
 
     const stderrChunks: Buffer[] = []
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrChunks.push(chunk)
       if (stderrChunks.length > 40) stderrChunks.shift()
     })
+    const readStderr = (): string => Buffer.concat(stderrChunks).toString('utf8')
 
-    const failedEarly = await waitForStart(child)
+    const failedEarly = await waitForStart(child, this.startGraceMs)
     if (failedEarly) {
-      const detail = Buffer.concat(stderrChunks).toString('utf8').trim()
+      const detail = readStderr().trim()
       throw new Error(detail ? `ffmpeg failed to start: ${detail}` : 'ffmpeg failed to start.')
     }
 
-    this.running = {
+    const running: RunningCapture = {
       child,
       outPath: opts.outPath,
       startedAtMs: Date.now(),
       captureMode: plan.mode,
-      note: plan.note
+      note: plan.note,
+      detachExitMonitor: () => undefined
     }
+    running.detachExitMonitor = attachExitMonitor(child, readStderr, (event) => {
+      if (this.running === running) this.running = null
+      opts.onUnexpectedExit?.(event)
+    })
+    this.running = running
     return { captureMode: plan.mode, note: plan.note }
   }
 
@@ -79,6 +97,7 @@ export class LinuxCapture implements AudioCapture {
       throw new Error('No recording is in progress.')
     }
     this.running = null
+    running.detachExitMonitor()
 
     await quitFfmpeg(running.child)
     const stoppedAtMs = Date.now()
@@ -199,20 +218,6 @@ export function ffmpegArgs(
     'pcm_s16le',
     outPath
   ]
-}
-
-function waitForStart(child: ChildProcess): Promise<boolean> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), 400)
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolve(true)
-    })
-    child.once('error', () => {
-      clearTimeout(timer)
-      resolve(true)
-    })
-  })
 }
 
 function quitFfmpeg(child: ChildProcess): Promise<void> {

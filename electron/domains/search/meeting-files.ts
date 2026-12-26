@@ -65,7 +65,7 @@ export function prepareExport(recordingsDir: string, id: string): PreparedExport
 }
 
 export async function staleMeetingIds(recordingsDir: string): Promise<string[]> {
-  const stored = await scanRecordings(recordingsDir)
+  const stored = await scanRecordings(recordingsDir, { migrate: false })
   const ids: string[] = []
   for (const item of stored) {
     const prepared = prepareExport(recordingsDir, item.meta.id)

@@ -32,7 +32,7 @@ function hideToTray(window: BrowserWindow): void {
 /**
  * Close (X) → hide to tray.
  * Minimize → leave as a normal WM minimize (stays in the bottom icon list).
- * Quit from the tray menu → exit.
+ * Quit from the tray menu → exit via app.quit() so before-quit can stop active capture.
  */
 export function attachHideToTray(window: BrowserWindow): void {
   window.on('close', (event) => {
@@ -42,10 +42,16 @@ export function attachHideToTray(window: BrowserWindow): void {
   })
 }
 
-export function quitMeetrec(): void {
-  markAppQuitting()
+export function destroyAllWindows(): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    window.destroy()
+    if (!window.isDestroyed()) window.destroy()
   }
+}
+
+/**
+ * Request app exit through Electron's before-quit lifecycle.
+ * Never destroys windows before an active recording has flushed and saved.
+ */
+export function quitMeetrec(): void {
   app.quit()
 }

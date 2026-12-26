@@ -1,5 +1,6 @@
 import type {
   CalendarChoice,
+  CalendarOvertimeNotice,
   CalendarStatus,
   GoogleConnectionStatus,
   MicrosoftConnectionStatus
@@ -22,6 +23,23 @@ export function visibleArm(core: CalendarCore): CalendarArm | null {
   return arm
 }
 
+export function activeOvertime(core: CalendarCore, now: number): CalendarOvertimeNotice | null {
+  if (core.deps.recording.status().phase !== 'recording') return null
+  const link = core.memory.runtime.linkedStop
+  if (!link) return null
+  const recordingId = core.deps.recording.recordingId?.() ?? null
+  if (recordingId && recordingId !== link.recordingId) return null
+  const stopAtMs = Date.parse(link.stopAt)
+  const due = Boolean(link.overtimeNotifiedAt) || (!Number.isNaN(stopAtMs) && stopAtMs <= now)
+  if (!due) return null
+  return {
+    recordingId: link.recordingId,
+    occurrenceKey: link.occurrenceKey,
+    title: link.title?.trim() || 'Meeting',
+    endedAt: link.stopAt
+  }
+}
+
 export async function buildCalendarStatus(core: CalendarCore): Promise<CalendarStatus> {
   const bag = await core.deps.secrets.readBag()
   const now = core.deps.now()
@@ -30,7 +48,7 @@ export async function buildCalendarStatus(core: CalendarCore): Promise<CalendarS
     now,
     events: fresh.events,
     state: core.memory.runtime,
-    recording: core.deps.recording.status().phase === 'recording',
+    recording: core.deps.recording.status().phase !== 'idle',
     snapshotAt: fresh.snapshotAt,
     autoRecord: readAutoRecordFlag(core.deps.userDataDir())
   })
@@ -85,7 +103,8 @@ export async function buildCalendarStatus(core: CalendarCore): Promise<CalendarS
     microsoftAccounts,
     upcoming: upcomingEvents(cachedEvents(core.memory), core.memory.runtime, now),
     prompt: decision.prompt,
-    arm: arm ? { occurrenceKey: arm.occurrenceKey, title: arm.title, fireAt: arm.fireAt } : null
+    arm: arm ? { occurrenceKey: arm.occurrenceKey, title: arm.title, fireAt: arm.fireAt } : null,
+    overtime: activeOvertime(core, now)
   }
 }
 

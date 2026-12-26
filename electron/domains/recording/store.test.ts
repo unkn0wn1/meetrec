@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { recordingLayout } from './layout'
-import { deleteRecording, migrateFlatWavs, scanRecordings, wavDurationMs, writeMeta } from './store'
+import {
+  deleteRecording,
+  migrateFlatWavs,
+  migrateLibraryFolder,
+  migrateLibraryWavs,
+  scanRecordings,
+  wavDurationMs,
+  writeMeta
+} from './store'
 import { emptyMeta } from './meta'
 
 describe('flat wav migration', () => {
@@ -85,6 +93,77 @@ describe('flat wav migration', () => {
       }
     })
     expect(calls).toBe(1)
+  })
+
+  it('never transcodes or deletes audio.wav for the active recording', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-active-'))
+    dirs.push(root)
+    const activeId = '2026-09-22T15-12-54-630Z-active1'
+    const finishedId = '2026-09-22T14-00-00-000Z-done001'
+    const activeLayout = recordingLayout(root, activeId)
+    const finishedLayout = recordingLayout(root, finishedId)
+    const wav = wavBytes(16000, 1, 16, 1600)
+    await writeMeta(root, emptyMeta({ id: activeId, startedAt: '2026-09-22T15:12:54.630Z' }))
+    writeFileSync(activeLayout.captureAudioPath, wav)
+    await writeMeta(root, emptyMeta({ id: finishedId, startedAt: '2026-09-22T14:00:00.000Z' }))
+    writeFileSync(finishedLayout.captureAudioPath, wav)
+
+    const encodedIds: string[] = []
+    const trackingEncode = async (wavPath: string, mp3Path: string): Promise<void> => {
+      encodedIds.push(wavPath)
+      await swapInMp3(wavPath, mp3Path)
+    }
+
+    await migrateLibraryWavs(root, {
+      encode: trackingEncode,
+      getActiveRecordingId: () => activeId
+    })
+    expect(readFileSync(activeLayout.captureAudioPath)).toEqual(wav)
+    expect(() => readFileSync(activeLayout.audioPath)).toThrow()
+    expect(readFileSync(finishedLayout.audioPath, 'utf8')).toBe('mp3')
+    expect(encodedIds).toEqual([finishedLayout.captureAudioPath])
+
+    const listed = await scanRecordings(root, {
+      encode: trackingEncode,
+      excludeRecordingId: activeId
+    })
+    expect(listed.map((item) => item.meta.id)).toEqual([activeId, finishedId])
+    expect(readFileSync(activeLayout.captureAudioPath)).toEqual(wav)
+    expect(() => readFileSync(activeLayout.audioPath)).toThrow()
+    expect(encodedIds).toHaveLength(1)
+  })
+
+  it('skips synchronous migration when migrate is false', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-nomig-'))
+    dirs.push(root)
+    const id = '2026-09-22T15-12-54-630Z-nomig01'
+    const layout = recordingLayout(root, id)
+    await writeMeta(root, emptyMeta({ id, startedAt: '2026-09-22T15:12:54.630Z' }))
+    writeFileSync(layout.captureAudioPath, wavBytes(16000, 1, 16, 1600))
+
+    let calls = 0
+    const listed = await scanRecordings(root, {
+      migrate: false,
+      encode: async () => {
+        calls += 1
+      }
+    })
+    expect(listed).toHaveLength(1)
+    expect(calls).toBe(0)
+    expect(readFileSync(layout.captureAudioPath).length).toBeGreaterThan(44)
+  })
+
+  it('re-checks getActiveRecordingId before deleting wav when mp3 already exists', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-recheck-'))
+    dirs.push(root)
+    const id = '2026-09-22T15-12-54-630Z-recheck'
+    const layout = recordingLayout(root, id)
+    await writeMeta(root, emptyMeta({ id, startedAt: '2026-09-22T15:12:54.630Z' }))
+    writeFileSync(layout.captureAudioPath, wavBytes(16000, 1, 16, 1600))
+    writeFileSync(layout.audioPath, 'mp3')
+
+    await migrateLibraryFolder(root, id, { getActiveRecordingId: () => id })
+    expect(readFileSync(layout.captureAudioPath).length).toBeGreaterThan(44)
   })
 })
 

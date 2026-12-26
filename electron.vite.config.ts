@@ -39,6 +39,10 @@ export default defineConfig(({ mode }) => {
         rollupOptions: {
           input: {
             index: resolve('electron/preload/index.ts')
+          },
+          output: {
+            format: 'cjs',
+            entryFileNames: '[name].cjs'
           }
         }
       }
@@ -51,7 +55,20 @@ export default defineConfig(({ mode }) => {
           '@shared': resolve('electron/shared')
         }
       },
-      plugins: [vue(), tailwindcss()],
+      plugins: [
+        vue(),
+        tailwindcss(),
+        {
+          name: 'meetrec-dev-csp',
+          apply: 'serve',
+          transformIndexHtml(html) {
+            return html.replace(
+              "connect-src 'self' meetrec:",
+              "connect-src 'self' meetrec: ws://localhost:* http://localhost:*"
+            )
+          }
+        }
+      ],
       build: {
         rollupOptions: {
           input: {

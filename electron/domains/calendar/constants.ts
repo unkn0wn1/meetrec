@@ -4,6 +4,7 @@ export { MAX_MICROSOFT_CONNECTIONS } from '../../shared/calendar-contract'
 export const PROMPT_LEAD_MS = 600_000
 export const AUTO_ARM_LEAD_MS = 60_000
 export const CALENDAR_END_GRACE_MS = 120_000
+export const CALENDAR_OVERTIME_EXTEND_MS = 15 * 60_000
 export const FETCH_INTERVAL_MS = 60_000
 export const TICK_INTERVAL_MS = 15_000
 export const LOOKAHEAD_MS = 14 * 24 * 60 * 60 * 1000

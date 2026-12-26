@@ -71,7 +71,10 @@ export function decideSchedule(input: {
     input.autoRecord && !input.recording ? implicitArm(input.events, input.now, blocked) : null
   const link = input.state.linkedStop
   const graceDue = Boolean(
-    link && !Number.isNaN(Date.parse(link.stopAt)) && Date.parse(link.stopAt) <= input.now
+    link &&
+    !link.overtimeNotifiedAt &&
+    !Number.isNaN(Date.parse(link.stopAt)) &&
+    Date.parse(link.stopAt) <= input.now
   )
   return {
     prompt,

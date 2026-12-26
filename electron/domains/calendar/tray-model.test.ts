@@ -45,4 +45,16 @@ describe('tray model', () => {
     const labels = buildTrayModel({ ...idle, recording: true }).items.map((item) => item.label)
     expect(labels).toContain('Stop recording')
   })
+
+  it('shows overtime actions and tooltip when an active recording runs past end time', () => {
+    const model = buildTrayModel({
+      ...idle,
+      recording: true,
+      overtime: { title: 'Weekly Sync' }
+    })
+    expect(model.tooltip).toBe('Overtime · Weekly Sync')
+    expect(model.items.map((item) => item.id)).toEqual(['show', 'stop', 'extend-overtime', 'quit'])
+    expect(model.items.map((item) => item.label)).toContain('Stop & save')
+    expect(model.items.map((item) => item.label)).toContain('Keep recording (+15 min)')
+  })
 })
