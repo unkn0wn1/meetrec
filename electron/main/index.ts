@@ -1,8 +1,10 @@
+import { join } from 'node:path'
 import { app, BrowserWindow, powerMonitor, protocol, safeStorage, session, shell } from 'electron'
 import { optimizer } from '@electron-toolkit/utils'
 import { stopAudioProbe } from '../capture'
 import type { CalendarService } from '../domains/calendar/service'
 import { removeUploadedCopies } from '../domains/cloud/remove'
+import { createDiagnosticsLogger } from '../domains/diagnostics/logger'
 import { validateProxyUrl } from '../domains/providers/proxy-url'
 import { LibraryService } from '../domains/recording/library'
 import { createLibraryMigrationJob } from '../domains/recording/migration-job'
@@ -14,6 +16,7 @@ import { createElectronFeed, isWindowsPortable } from '../domains/updater/electr
 import { UpdateService } from '../domains/updater/service'
 import {
   attachHideToTray,
+  createElectronTrayNotice,
   destroyAllWindows,
   markAppQuitting,
   showMeetrecWindow
@@ -21,6 +24,7 @@ import {
 import { attachCalendar } from './calendar-runtime'
 import { showCalendarNotice } from './calendar-prompt'
 import { uploadIfEnabled } from './cloud-ipc'
+import { registerDiagnosticsIpc } from './diagnostics-ipc'
 import { IPC, type RecordingLevels, type RecordingRecoveryNotice } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
 import { registerLibraryProtocol } from './library-protocol'
@@ -63,7 +67,7 @@ function attachSessionEndHandlers(window: BrowserWindow): void {
   })
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(onCloseToTray?: () => void): BrowserWindow {
   const window = new BrowserWindow({
     width: 960,
     height: 720,
@@ -87,7 +91,8 @@ function createWindow(): BrowserWindow {
   attachHideToTray(window, {
     onHide: () => {
       void stopAudioProbe()
-    }
+    },
+    onCloseToTray
   })
   attachWindowSecurity(window)
   attachSessionEndHandlers(window)
@@ -107,16 +112,25 @@ app.whenReady().then(() => {
 
   registerLibraryProtocol(recordingsDir)
   const userDataDir = (): string => app.getPath('userData')
+  const logger = createDiagnosticsLogger({
+    logsDir: () => join(userDataDir(), 'logs'),
+    mirrorConsole: !app.isPackaged
+  })
+  logger.info('app', 'MeetRec started', {
+    version: app.getVersion(),
+    platform: process.platform,
+    packaged: app.isPackaged
+  })
   const secrets = new SecretStore({
     userDataDir,
     safeStorage,
-    warn: (message) => console.warn(message)
+    warn: (message) => logger.warn('secrets', message)
   })
   const settings = new SettingsService({
     secrets,
     userDataDir,
     isPackaged: app.isPackaged,
-    warn: (message) => console.warn(message),
+    warn: (message) => logger.warn('settings', message),
     openExternal: (url) => openExternalOrThrow(url),
     openProxyExternal: async (url) => {
       const safe = validateProxyUrl(url, {
@@ -143,7 +157,7 @@ app.whenReady().then(() => {
     recordingsDir,
     getActiveRecordingId: () => controller.recordingId(),
     onError: (error) => {
-      console.warn(error instanceof Error ? error.message : 'Library migration failed.')
+      logger.warn('migration', error instanceof Error ? error.message : 'Library migration failed.')
     }
   })
   stopMigration = () => migration.stop()
@@ -194,8 +208,10 @@ app.whenReady().then(() => {
     {
       onLevels: broadcastLevels,
       readSavedDevices: async () => (await settings.status()).capture
-    }
+    },
+    logger
   )
+  registerDiagnosticsIpc({ logger, settings })
   const updater = new UpdateService({
     packaged: app.isPackaged,
     portable: isWindowsPortable(),
@@ -203,12 +219,13 @@ app.whenReady().then(() => {
     isRecording: () => controller.isActive(),
     createClient: createElectronFeed
   })
-  registerUpdaterIpc(updater)
+  registerUpdaterIpc(updater, logger)
 
   quitGuard = createQuitGuard({
     isRecordingActive: () => controller.isActive(),
     stopRecording: flushActiveRecording,
     onTimeout: (message) => {
+      logger.warn('lifecycle', message)
       showCalendarNotice('Still saving recording', message, () => {
         if (mainWindow && !mainWindow.isDestroyed()) showMeetrecWindow(mainWindow)
       })
@@ -239,15 +256,25 @@ app.whenReady().then(() => {
     }
   })
 
-  mainWindow = createWindow()
+  const onCloseToTray = createElectronTrayNotice({
+    getWindow: () => mainWindow,
+    wasShown: () => settings.isTrayNoticeShown(),
+    markShown: () => settings.markTrayNoticeShown(),
+    onError: (error) => {
+      logger.warn('lifecycle', error instanceof Error ? error.message : 'Tray notice failed.')
+    }
+  })
+
+  mainWindow = createWindow(onCloseToTray)
   void recoverInterruptedRecordings(recordingsDir(), {
     getActiveRecordingId: () => controller.recordingId()
   })
     .then((summary) => {
       for (const failure of summary.failed) {
-        console.warn(`Failed to recover recording ${failure.id}: ${failure.error}`)
+        logger.warn('recovery', `Failed to recover recording ${failure.id}: ${failure.error}`)
       }
       if (summary.recovered.length > 0) {
+        logger.info('recovery', `Recovered ${summary.recovered.length} interrupted recording(s).`)
         recoveryNotice = {
           count: summary.recovered.length,
           recordings: summary.recovered.map(({ id, title, durationMs }) => ({
@@ -260,7 +287,10 @@ app.whenReady().then(() => {
       }
     })
     .catch((error) => {
-      console.warn(error instanceof Error ? error.message : 'Startup crash recovery failed.')
+      logger.warn(
+        'recovery',
+        error instanceof Error ? error.message : 'Startup crash recovery failed.'
+      )
     })
     .finally(() => {
       migration.schedule()
@@ -277,11 +307,12 @@ app.whenReady().then(() => {
     },
     onPromptWindowCreated: (promptWindow) => {
       attachSessionEndHandlers(promptWindow)
-    }
+    },
+    logger
   })
   calendarService = calendar.service
   hooks.afterSaved = async (id) => {
-    await uploadIfEnabled(calendar.service, id, () => controller.recordingId())
+    await uploadIfEnabled(calendar.service, id, () => controller.recordingId(), logger)
     void migration.trigger()
   }
   const search = attachSearch({
@@ -300,10 +331,13 @@ app.whenReady().then(() => {
     void flushActiveRecording().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Stop failed.'
       if (message === 'Not recording.') return
-      console.warn(message)
+      logger.warn('capture', `Silence auto-stop failed: ${message}`)
     })
   })
   controller.setOnUnexpectedStop((event) => {
+    logger.warn('capture', `Recording stopped unexpectedly: ${event.message}`, {
+      salvaged: event.salvaged
+    })
     showCalendarNotice('Recording stopped unexpectedly', event.message, () => {
       if (mainWindow && !mainWindow.isDestroyed()) showMeetrecWindow(mainWindow)
     })
@@ -326,7 +360,7 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow()
+      mainWindow = createWindow(onCloseToTray)
     }
   })
 })

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { CalendarRecordInput, CalendarStatus } from '../../electron/shared/calendar-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
+import { messageFrom } from '@/lib/errors'
 
 export const useCalendarStore = defineStore('calendar', () => {
   const status = ref<CalendarStatus | null>(null)
@@ -19,7 +20,7 @@ export const useCalendarStore = defineStore('calendar', () => {
       apply(await work())
       return true
     } catch (caught) {
-      error.value = caught instanceof Error ? caught.message : 'Something went wrong.'
+      error.value = messageFrom(caught)
       return false
     } finally {
       busy.value = false

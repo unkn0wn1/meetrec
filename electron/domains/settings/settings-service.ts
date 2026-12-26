@@ -9,7 +9,6 @@ import type {
 } from '../../shared/ipc-contract'
 import { isProviderConfigured, type ActiveAuth, type StoredSecretsView } from '../providers/auth'
 import { PROVIDER_IDS } from '../providers/ids'
-import type { ProxyLookupFn } from '../providers/proxy-http'
 import {
   buildSettingsSnapshot,
   snapshotOauthFrom,
@@ -30,24 +29,10 @@ import {
 } from './provider-probe-runner'
 import { readProviderToken } from './provider-token'
 import { ProxySettingsController } from './proxy-controller'
-import type { SecretStore } from './secret-store'
+import type { SettingsServiceDeps } from './settings-deps'
 import { readAppSettings, writeAppSettings, type AppSettings } from './settings-file'
 
-export interface SettingsServiceDeps {
-  secrets: SecretStore
-  userDataDir: () => string
-  env?: NodeJS.ProcessEnv
-  fetchImpl?: typeof fetch
-  openExternal?: (url: string) => Promise<void>
-  openProxyExternal?: (url: string) => Promise<void>
-  now?: () => number
-  session?: OAuthSession
-  isPackaged?: boolean
-  platform?: NodeJS.Platform
-  warn?: (message: string) => void
-  lookupImpl?: ProxyLookupFn
-  proxyOauthTimeoutMs?: number
-}
+export type { SettingsServiceDeps }
 
 export class SettingsService {
   private readonly live = new Map<ProviderId, LiveEntry>()
@@ -76,11 +61,9 @@ export class SettingsService {
   async status(): Promise<SettingsStatus> {
     return this.snapshot()
   }
-
   async setVoiceDefault(provider: ProviderId): Promise<SettingsStatus> {
     return this.setDefault(provider, 'voice')
   }
-
   async setAiDefault(provider: ProviderId): Promise<SettingsStatus> {
     return this.setDefault(provider, 'ai')
   }
@@ -101,17 +84,14 @@ export class SettingsService {
     await this.deps.secrets.writeXaiApiKey(key)
     return this.afterCredentialChange('xai-key')
   }
-
   async clearXaiKey(): Promise<SettingsStatus> {
     await this.deps.secrets.clearXaiApiKey()
     return this.afterCredentialChange('xai-key')
   }
-
   async setOpenAiKey(key: string): Promise<SettingsStatus> {
     await this.deps.secrets.writeOpenAiApiKey(key)
     return this.afterCredentialChange('openai')
   }
-
   async clearOpenAiKey(): Promise<SettingsStatus> {
     await this.deps.secrets.clearOpenAiApiKey()
     return this.afterCredentialChange('openai')
@@ -241,6 +221,27 @@ export class SettingsService {
     return this.patchSettings((s) =>
       s.onboardingCompleted ? null : { ...s, onboardingCompleted: true }
     )
+  }
+
+  async setShowConsentReminder(enabled: boolean): Promise<SettingsStatus> {
+    return this.patchSettings((s) =>
+      s.showConsentReminder === enabled ? null : { ...s, showConsentReminder: enabled }
+    )
+  }
+
+  async isTrayNoticeShown(): Promise<boolean> {
+    return (await this.loadSettings()).trayNoticeShown
+  }
+
+  async markTrayNoticeShown(): Promise<void> {
+    const current = await this.loadSettings()
+    if (!current.trayNoticeShown) {
+      await this.saveSettings({ ...current, trayNoticeShown: true })
+    }
+  }
+
+  async readRawSettings(): Promise<AppSettings> {
+    return this.loadSettings()
   }
 
   private async patchSettings(

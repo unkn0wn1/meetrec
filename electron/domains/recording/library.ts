@@ -96,6 +96,11 @@ export class LibraryService {
     return next
   }
 
+  async resolveRecordingDir(id: string): Promise<string> {
+    await this.require(id)
+    return recordingLayout(this.recordingsDir(), id).dir
+  }
+
   async transcribe(
     id: string,
     report: (stage: TranscribeStage, message?: string) => void = () => {}

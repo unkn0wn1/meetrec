@@ -10,6 +10,7 @@ import type {
 } from '../../electron/shared/ipc-contract'
 import { formatDuration } from '../../electron/capture/duration'
 import { useMeetrec } from '@/composables/useMeetrec'
+import { messageFrom } from '@/lib/errors'
 import {
   advanceSilenceWarnings,
   initialSilenceWarningState,
@@ -256,8 +257,3 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     stop
   }
 })
-
-function messageFrom(caught: unknown): string {
-  if (caught instanceof Error) return caught.message
-  return 'Something went wrong.'
-}

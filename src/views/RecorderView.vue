@@ -2,12 +2,18 @@
 import { onMounted, onUnmounted, watch } from 'vue'
 import type { CaptureDeviceSelection } from '../../electron/shared/ipc-contract'
 import AppShell from '@/components/AppShell.vue'
+import ConsentReminderStrip from '@/components/ConsentReminderStrip.vue'
 import RecordingBar from '@/components/RecordingBar.vue'
+import { useConsentReminder } from '@/composables/useConsentReminder'
 import { useRecordingSessionStore } from '@/stores/recordingSession'
 import { useSettingsStore } from '@/stores/settings'
 
 const session = useRecordingSessionStore()
 const settings = useSettingsStore()
+const consentReminder = useConsentReminder({
+  isRecording: () => session.isRecording,
+  enabled: () => settings.showConsentReminder
+})
 
 let mounted = false
 
@@ -115,6 +121,11 @@ onUnmounted(() => {
         @stop="session.stop()"
         @select-devices="onSelectDevices"
         @picker-opened="session.refreshDevices()"
+      />
+
+      <ConsentReminderStrip
+        :visible="consentReminder.visible.value"
+        @dismiss="consentReminder.dismiss()"
       />
 
       <p

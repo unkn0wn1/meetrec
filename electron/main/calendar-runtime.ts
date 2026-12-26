@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron'
 import type { TrayActionId } from '../domains/calendar/tray-model'
 import { CalendarService } from '../domains/calendar/service'
+import type { DiagnosticsLogger } from '../domains/diagnostics/logger'
 import type { SecretStore } from '../domains/settings/secret-store'
 import type { CalendarStatus } from '../shared/calendar-contract'
 import { IPC, type RecordingStatus } from '../shared/ipc-contract'
@@ -20,6 +21,7 @@ export function attachCalendar(input: {
   userDataDir: () => string
   onRecordingChange?: () => void
   onPromptWindowCreated?: (window: BrowserWindow) => void
+  logger?: DiagnosticsLogger
 }): { stop: () => void; service: CalendarService } {
   const prompt = createCalendarPrompt(input.onPromptWindowCreated)
   let promptKey: string | null = null
@@ -32,7 +34,8 @@ export function attachCalendar(input: {
       input.stopRecording,
       () => service,
       () => promptKey,
-      prompt
+      prompt,
+      input.logger
     )
   })
 
@@ -75,7 +78,7 @@ export function attachCalendar(input: {
   })
 
   registerCalendarIpc(service)
-  registerCloudIpc(service, () => input.controller.recordingId())
+  registerCloudIpc(service, () => input.controller.recordingId(), input.logger)
   service.start()
   return {
     service,
@@ -91,7 +94,8 @@ function onTrayAction(
   stopRecording: () => Promise<unknown>,
   service: () => CalendarService | null,
   promptKey: () => string | null,
-  prompt: { show: () => void }
+  prompt: { show: () => void },
+  logger?: DiagnosticsLogger
 ): void {
   const calendar = service()
   const key = promptKey()
@@ -101,7 +105,8 @@ function onTrayAction(
     void stopRecording().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Stop failed.'
       if (message === 'Not recording.') return
-      console.warn(message)
+      if (logger) logger.warn('calendar', `Tray stop failed: ${message}`)
+      else console.warn(message)
     })
   }
   if (action === 'extend-overtime') void calendar?.extendOvertime()

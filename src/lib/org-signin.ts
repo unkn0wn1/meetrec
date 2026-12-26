@@ -3,11 +3,12 @@ import type {
   ProxySettingsView,
   SettingsStatus
 } from '../../electron/shared/ipc-contract'
+import { messageFrom, stripElectronIpcPrefix } from './errors'
+
+export { stripElectronIpcPrefix }
 
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//
 const NON_PORT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:\/|$))/
-const IPC_PREFIX_RE = /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i
-const LEADING_ERROR_RE = /^Error:\s*/i
 const FORBIDDEN_STAFF_JARGON_RE = /\b(oidc|oauth|endpoint|model|models|loopback|pkce)\b/i
 
 /**
@@ -70,17 +71,8 @@ export function safeOrgLogoUrl(url: string | null | undefined): string | null {
   }
 }
 
-/**
- * Strips Electron's `Error invoking remote method '<channel>': Error:` wrapper.
- */
-export function stripElectronIpcPrefix(message: string): string {
-  return message.replace(IPC_PREFIX_RE, '').replace(LEADING_ERROR_RE, '').trim()
-}
-
 export function cleanIpcError(caught: unknown): string {
-  const raw = caught instanceof Error ? caught.message : typeof caught === 'string' ? caught : ''
-  const cleaned = stripElectronIpcPrefix(raw)
-  return cleaned || 'Something went wrong.'
+  return messageFrom(caught)
 }
 
 export const GENERIC_ORG_CONNECT_ERROR =

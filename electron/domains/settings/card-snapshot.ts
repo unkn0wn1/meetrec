@@ -118,7 +118,8 @@ export function buildSettingsSnapshot(input: {
     silenceAutoStop: input.settings.silenceAutoStop,
     silenceAutoStopSeconds: input.settings.silenceAutoStopSeconds,
     capture: input.settings.capture,
-    onboardingCompleted: input.settings.onboardingCompleted
+    onboardingCompleted: input.settings.onboardingCompleted,
+    showConsentReminder: input.settings.showConsentReminder
   }
 }
 

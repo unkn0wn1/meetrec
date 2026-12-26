@@ -25,19 +25,20 @@
 
 ## Domains (keep separate)
 
-| Domain       | Owns                                                                                                                                |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `recording`  | Folder layout, library scan, background WAV→MP3 migration, permanent local delete, start/stop lifecycle, optional silence auto-stop |
-| `capture`    | OS audio backends only                                                                                                              |
-| `transcript` | STT document, diarization labels, speaker rename                                                                                    |
-| `minutes`    | Summary prompt and `summary.md`                                                                                                     |
-| `providers`  | xAI, OpenAI, and `org-proxy` speech/chat, SSRF-hardened proxy HTTP/discovery (no UI widgets)                                        |
-| `oauth`      | Shared PKCE (S256) and `127.0.0.1` loopback callback server used by Calendar and `org-proxy`                                        |
-| `settings`   | Voice default, AI default, secret bag, device-code session, `org-proxy` auth controller, optional read-only `managed.json`          |
-| `calendar`   | OAuth, 14-day poll of selected calendars, opt-out, prompt or auto-record, arm, grace stop                                           |
-| `cloud`      | Optional upload, and optional trash or recycle of those stored file ids                                                             |
-| `updater`    | GitHub Releases check, download snapshot, quit-to-install only while idle                                                           |
-| `search`     | qmd CLI, export markdown, `search.json`, model cache under userData                                                                 |
+| Domain        | Owns                                                                                                                                |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `recording`   | Folder layout, library scan, background WAV→MP3 migration, permanent local delete, start/stop lifecycle, optional silence auto-stop |
+| `capture`     | OS audio backends only                                                                                                              |
+| `transcript`  | STT document, diarization labels, speaker rename                                                                                    |
+| `minutes`     | Summary prompt and `summary.md`                                                                                                     |
+| `providers`   | xAI, OpenAI, and `org-proxy` speech/chat, SSRF-hardened proxy HTTP/discovery (no UI widgets)                                        |
+| `oauth`       | Shared PKCE (S256) and `127.0.0.1` loopback callback server used by Calendar and `org-proxy`                                        |
+| `settings`    | Voice default, AI default, secret bag, device-code session, `org-proxy` auth controller, optional read-only `managed.json`          |
+| `calendar`    | OAuth, 14-day poll of selected calendars, opt-out, prompt or auto-record, arm, grace stop                                           |
+| `cloud`       | Optional upload, and optional trash or recycle of those stored file ids                                                             |
+| `updater`     | GitHub Releases check, download snapshot, quit-to-install only while idle                                                           |
+| `search`      | qmd CLI, export markdown, `search.json`, model cache under userData                                                                 |
+| `diagnostics` | Rolling redacted file logger (`userData/logs/main.log`, 2 MB × 3, `0o600`) and zero-secret IT diagnostics export bundle             |
 
 One domain, one folder. Cross-domain calls go through small facades or IPC handlers.
 
@@ -52,7 +53,8 @@ One folder per recording (see [recorder-ui.md](recorder-ui.md)), under Electron 
 - `recordings/<id>/search.json` — optional. Written when meeting search indexes that recording (`pending`, `indexed`, or `error`). A missing file means the recording is not in the index.
 - `userData/qmd-export/meetings/<id>.md` — transcript markdown (and the summary, when `summary.md` is non-empty) for the qmd collection `meetings`.
 - Models and the qmd index live under `userData/qmd-home`. The index is the transcript and the summary when one exists. `audio.mp3` is not an input.
-- `settings.json` and `secrets.bin` beside the recordings directory (see [security.md](security.md)). `settings.json` also stores the default destination, the auto-record switch, the silence auto-stop switch and threshold, capture device preferences, `org-proxy` discovery metadata, and `onboardingCompleted`.
+- `settings.json` and `secrets.bin` beside the recordings directory (see [security.md](security.md)). `settings.json` also stores the default destination, the auto-record switch, the silence auto-stop switch and threshold, capture device preferences, `org-proxy` discovery metadata, `onboardingCompleted`, `showConsentReminder` (default `true`), and `trayNoticeShown` (default `false`).
+- `userData/logs/main.log` (+ rotated `main.log.1`, `main.log.2`) — operational diagnostics log written with `0o600` permissions on POSIX and strict secret/content redaction.
 - `calendar.json` (upload toggles and selected calendar ids) and `calendar-state.json` (dismiss, notify, occurrence and series opt-out, arm, linked stop). `secrets.bin` stores Google connections (`googleConnections`, up to five) and Microsoft connections (`microsoftConnections`, up to two). A file that still has a single `googleOAuth` or `microsoftOAuth` token is read as one connection.
 - Occurrence keys for newly fetched events include the account and calendar (`google:v2:…` or `microsoft:v2:<account>:…`). Older Microsoft keys without an account id still parse. Older keys in `calendar-state.json` are left as they are and will not match those events. The existing time prune drops them once the event is in the past.
 - `meta.json` `calendar` field: provider, occurrence, title, times, and invitee names and emails for a recording started from an event. Optional `uploads` records Drive file ids and OneDrive item ids. When delete confirm includes cloud copies, those file ids are trashed on Drive or recycled on OneDrive before the local folder is removed. A failed cloud delete leaves the folder in place.

@@ -1,6 +1,7 @@
 import { app, ipcMain } from 'electron'
 import type { CalendarService } from '../domains/calendar/service'
 import { uploadRecording } from '../domains/cloud/job'
+import type { DiagnosticsLogger } from '../domains/diagnostics/logger'
 import { readAppSettings } from '../domains/settings/settings-file'
 import { effectiveDestination } from '../shared/destination'
 import { IPC } from '../shared/ipc-contract'
@@ -8,7 +9,8 @@ import { recordingsDir } from './recording-controller'
 
 export function registerCloudIpc(
   calendar: CalendarService,
-  getActiveRecordingId: () => string | null = () => null
+  getActiveRecordingId: () => string | null = () => null,
+  logger?: DiagnosticsLogger
 ): void {
   ipcMain.handle(IPC.cloudSetUpload, (_event, input: unknown) => {
     const record = objectInput(input)
@@ -28,20 +30,23 @@ export function registerCloudIpc(
       throw new Error('Choose Google or Microsoft.')
     }
     if (typeof record.recordingId !== 'string') throw new Error('That recording was not found.')
-    return uploadRecording({
+    const result = await uploadRecording({
       recordingsRoot: recordingsDir(),
       recordingId: record.recordingId,
       provider,
       getAccess: (force = false) => calendar.accessToken(provider, force),
       getActiveRecordingId
     })
+    if (!result.ok) logger?.warn('cloud', `Manual ${provider} upload failed: ${result.message}`)
+    return result
   })
 }
 
 export async function uploadIfEnabled(
   calendar: CalendarService,
   recordingId: string,
-  getActiveRecordingId: () => string | null = () => null
+  getActiveRecordingId: () => string | null = () => null,
+  logger?: DiagnosticsLogger
 ): Promise<void> {
   const status = await calendar.status()
   const stored = await readAppSettings(app.getPath('userData'))
@@ -61,7 +66,10 @@ export async function uploadIfEnabled(
     getAccess: (force = false) => calendar.accessToken(destination, force),
     getActiveRecordingId
   })
-  if (!result.ok) console.warn(result.message)
+  if (!result.ok) {
+    if (logger) logger.warn('cloud', `Auto ${destination} upload failed: ${result.message}`)
+    else console.warn(result.message)
+  }
 }
 
 function objectInput(value: unknown): Record<string, unknown> {

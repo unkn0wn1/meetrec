@@ -20,6 +20,7 @@ import type {
 } from './capture-contract'
 import type { CloudSetUploadInput, CloudUploadInput, CloudUploadResult } from './cloud-contract'
 import type { RecordingDestination } from './destination'
+import type { DiagnosticsExportResult, LibraryExportSummaryResult } from './diagnostics-contract'
 import type {
   ManagedProxyInfo,
   ProxyCapabilities,
@@ -58,7 +59,9 @@ export type {
   CaptureDeviceSelection,
   CaptureMode,
   CredentialKind,
+  DiagnosticsExportResult,
   KeySource,
+  LibraryExportSummaryResult,
   LiveState,
   ManagedProxyInfo,
   ModelOption,
@@ -95,6 +98,8 @@ export const IPC = {
   librarySummarize: 'library:summarize',
   libraryJobProgress: 'library:job-progress',
   libraryDelete: 'library:delete',
+  libraryExportSummary: 'library:exportSummary',
+  libraryShowInFolder: 'library:showInFolder',
   settingsGet: 'settings:get',
   settingsSetVoiceDefault: 'settings:setVoiceDefault',
   settingsSetAiDefault: 'settings:setAiDefault',
@@ -117,6 +122,7 @@ export const IPC = {
   settingsSetSilenceAutoStop: 'settings:setSilenceAutoStop',
   settingsSetCaptureDevices: 'settings:setCaptureDevices',
   settingsCompleteOnboarding: 'settings:completeOnboarding',
+  settingsSetShowConsentReminder: 'settings:setShowConsentReminder',
   recordingChanged: 'recording:changed',
   recordingRecovered: 'recording:recovered',
   recordingGetRecovered: 'recording:getRecovered',
@@ -319,6 +325,8 @@ export interface MeetrecApi {
     transcribe: (id: string) => Promise<LibraryDetail>
     summarize: (id: string) => Promise<LibraryDetail>
     delete: (id: string, options?: LibraryDeleteOptions) => Promise<void>
+    exportSummary: (id: string) => Promise<LibraryExportSummaryResult>
+    showInFolder: (id: string) => Promise<void>
     onJobProgress: (listener: (event: LibraryJobProgress) => void) => () => void
   }
   settings: {
@@ -344,6 +352,11 @@ export interface MeetrecApi {
     setSilenceAutoStop: (input: SilenceAutoStopInput) => Promise<SettingsStatus>
     setCaptureDevices: (input: CaptureDeviceSelection) => Promise<SettingsStatus>
     completeOnboarding: () => Promise<SettingsStatus>
+    setShowConsentReminder: (enabled: boolean) => Promise<SettingsStatus>
+  }
+  diagnostics: {
+    export: () => Promise<DiagnosticsExportResult>
+    showInFolder: () => Promise<void>
   }
   updater: {
     get: () => Promise<UpdateSnapshot>
