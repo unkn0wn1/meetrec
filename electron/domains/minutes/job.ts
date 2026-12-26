@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { recordingLayout } from '../recording/layout'
 import type { RecordingMeta } from '../recording/meta'
 import { writeMeta } from '../recording/store'
@@ -10,15 +11,28 @@ export async function saveSummary(input: {
   topic: string | null
 }): Promise<RecordingMeta> {
   const layout = recordingLayout(input.recordingsDir, input.meta.id)
-  await writeFile(
-    layout.summaryPath,
-    input.markdown.endsWith('\n') ? input.markdown : `${input.markdown}\n`,
-    'utf8'
-  )
+  const content = input.markdown.endsWith('\n') ? input.markdown : `${input.markdown}\n`
+  await writeSummaryAtomically(layout.dir, layout.summaryPath, content)
   const next: RecordingMeta = {
     ...input.meta,
     topic: input.topic
   }
   await writeMeta(input.recordingsDir, next)
   return next
+}
+
+export async function writeSummaryAtomically(
+  dir: string,
+  summaryPath: string,
+  content: string
+): Promise<void> {
+  await mkdir(dir, { recursive: true })
+  const tmpPath = `${summaryPath}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    await writeFile(tmpPath, content, 'utf8')
+    await rename(tmpPath, summaryPath)
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
