@@ -165,9 +165,7 @@ export class ProxySettingsController {
       }
       updated = applyRoleList(updated, 'org-proxy', 'voice', discovery.models.voice, fetchedAt)
       updated = applyRoleList(updated, 'org-proxy', 'ai', discovery.models.ai, fetchedAt)
-      if (input.managed?.lockProvider) {
-        updated = { ...updated, voiceProviderId: 'org-proxy', aiProviderId: 'org-proxy' }
-      }
+      updated = { ...updated, voiceProviderId: 'org-proxy', aiProviderId: 'org-proxy' }
       await input.saveSettings(updated)
     } catch (err) {
       if (generation === this.connectGeneration) {

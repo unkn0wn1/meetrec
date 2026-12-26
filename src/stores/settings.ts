@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   type CaptureDeviceSelection,
   type ProviderCardStatus,
@@ -12,6 +12,7 @@ import {
   SILENCE_AUTO_STOP_SECONDS_DEFAULT
 } from '../../electron/shared/ipc-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
+import { cleanIpcError, formatOrgSignInError, normalizeOrgAddress } from '@/lib/org-signin'
 
 export const useSettingsStore = defineStore('settings', () => {
   const voiceProviderId = ref<ProviderId>('xai-key')
@@ -45,10 +46,22 @@ export const useSettingsStore = defineStore('settings', () => {
   const silenceAutoStopSeconds = ref(SILENCE_AUTO_STOP_SECONDS_DEFAULT)
   const captureMicId = ref<string | null>(null)
   const captureRenderId = ref<string | null>(null)
+  const onboardingCompleted = ref(false)
+  const loaded = ref(false)
   const loading = ref(false)
   const saving = ref(false)
+  const proxyDiscovering = ref(false)
+  const proxyConnecting = ref(false)
+  const proxyError = ref<string | null>(null)
   const testingProviderId = ref<ProviderId | null>(null)
   const error = ref<string | null>(null)
+  let loadInflight: Promise<void> | null = null
+
+  const proxyPending = computed(() => proxyConnecting.value || proxy.value.connectPending)
+  const hasConfiguredProvider = computed(() => cards.value.some((card) => card.configured))
+  const needsOnboarding = computed(
+    () => loaded.value && !onboardingCompleted.value && !hasConfiguredProvider.value
+  )
 
   function applyStatus(status: SettingsStatus): void {
     voiceProviderId.value = status.voiceProviderId
@@ -72,7 +85,12 @@ export const useSettingsStore = defineStore('settings', () => {
     silenceAutoStopSeconds.value = status.silenceAutoStopSeconds
     captureMicId.value = status.capture?.micId ?? null
     captureRenderId.value = status.capture?.renderId ?? null
+    onboardingCompleted.value = status.onboardingCompleted
+    loaded.value = true
     error.value = null
+    if (status.cards.find((card) => card.id === 'org-proxy')?.configured) {
+      proxyError.value = null
+    }
   }
 
   function busy(): boolean {
@@ -85,10 +103,18 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       applyStatus(await useMeetrec().settings.get())
     } catch (caught) {
-      error.value = messageFrom(caught)
+      error.value = cleanIpcError(caught)
     } finally {
       loading.value = false
     }
+  }
+
+  async function ensureLoaded(): Promise<void> {
+    if (loaded.value) return
+    loadInflight ??= refresh().finally(() => {
+      loadInflight = null
+    })
+    return loadInflight
   }
 
   async function refreshAndValidate(): Promise<void> {
@@ -104,7 +130,7 @@ export const useSettingsStore = defineStore('settings', () => {
         applyStatus(await useMeetrec().settings.validate())
       }
     } catch (caught) {
-      error.value = messageFrom(caught)
+      error.value = cleanIpcError(caught)
     } finally {
       loading.value = false
     }
@@ -135,7 +161,7 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       applyStatus(await useMeetrec().settings.testProvider(provider))
     } catch (caught) {
-      error.value = messageFrom(caught)
+      error.value = cleanIpcError(caught)
     } finally {
       testingProviderId.value = null
       saving.value = false
@@ -169,7 +195,7 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       applyStatus(await useMeetrec().settings.pollXaiOAuth())
     } catch (caught) {
-      error.value = messageFrom(caught)
+      error.value = cleanIpcError(caught)
       oauthPending.value = false
     }
   }
@@ -178,26 +204,70 @@ export const useSettingsStore = defineStore('settings', () => {
     await save(() => useMeetrec().settings.signOutXaiOAuth())
   }
 
-  async function discoverProxy(proxyUrl: string): Promise<ProxyDiscoveryInfo | null> {
-    try {
-      error.value = null
-      return await useMeetrec().settings.discoverProxy(proxyUrl)
-    } catch (caught) {
-      error.value = messageFrom(caught)
+  function clearProxyError(): void {
+    proxyError.value = null
+  }
+
+  async function discoverProxy(
+    rawAddress: string,
+    options?: { silent?: boolean }
+  ): Promise<ProxyDiscoveryInfo | null> {
+    const normalized = normalizeOrgAddress(rawAddress)
+    if (!normalized) {
+      if (!options?.silent) {
+        proxyError.value = 'Enter your organisation’s address to continue.'
+      }
       return null
+    }
+    proxyDiscovering.value = true
+    if (!options?.silent) proxyError.value = null
+    try {
+      return await useMeetrec().settings.discoverProxy(normalized)
+    } catch (caught) {
+      if (!options?.silent) {
+        proxyError.value = formatOrgSignInError(caught)
+      }
+      return null
+    } finally {
+      proxyDiscovering.value = false
     }
   }
 
-  async function connectProxy(proxyUrl?: string): Promise<void> {
-    await save(() => useMeetrec().settings.connectProxy(proxyUrl))
+  async function connectProxy(rawAddress?: string): Promise<boolean> {
+    const normalized = rawAddress ? normalizeOrgAddress(rawAddress) : undefined
+    proxyConnecting.value = true
+    proxyError.value = null
+    try {
+      const status = await useMeetrec().settings.connectProxy(normalized)
+      applyStatus(status)
+      return Boolean(status.cards.find((card) => card.id === 'org-proxy')?.configured)
+    } catch (caught) {
+      proxyError.value = formatOrgSignInError(caught)
+      return false
+    } finally {
+      proxyConnecting.value = false
+    }
   }
 
   async function cancelProxyConnect(): Promise<void> {
-    await save(() => useMeetrec().settings.cancelProxyConnect())
+    proxyError.value = null
+    try {
+      const status = await useMeetrec().settings.cancelProxyConnect()
+      applyStatus(status)
+    } catch (caught) {
+      proxyError.value = formatOrgSignInError(caught)
+    } finally {
+      proxyConnecting.value = false
+    }
   }
 
   async function signOutProxy(): Promise<void> {
+    proxyError.value = null
     await save(() => useMeetrec().settings.signOutProxy())
+  }
+
+  async function completeOnboarding(): Promise<void> {
+    await save(() => useMeetrec().settings.completeOnboarding())
   }
 
   async function setDestination(next: RecordingDestination): Promise<void> {
@@ -227,7 +297,7 @@ export const useSettingsStore = defineStore('settings', () => {
       applyStatus(status)
       return status
     } catch (caught) {
-      error.value = messageFrom(caught)
+      error.value = cleanIpcError(caught)
       return null
     } finally {
       saving.value = false
@@ -256,11 +326,20 @@ export const useSettingsStore = defineStore('settings', () => {
     silenceAutoStopSeconds,
     captureMicId,
     captureRenderId,
+    onboardingCompleted,
+    loaded,
     loading,
     saving,
+    proxyDiscovering,
+    proxyConnecting,
+    proxyPending,
+    proxyError,
+    hasConfiguredProvider,
+    needsOnboarding,
     testingProviderId,
     error,
     refresh,
+    ensureLoaded,
     refreshAndValidate,
     setVoiceDefault,
     setAiDefault,
@@ -273,18 +352,15 @@ export const useSettingsStore = defineStore('settings', () => {
     startXaiOAuth,
     pollXaiOAuth,
     signOutXaiOAuth,
+    clearProxyError,
     discoverProxy,
     connectProxy,
     cancelProxyConnect,
     signOutProxy,
+    completeOnboarding,
     setDestination,
     setAutoRecord,
     setSilenceAutoStop,
     setCaptureDevices
   }
 })
-
-function messageFrom(caught: unknown): string {
-  if (caught instanceof Error) return caught.message
-  return 'Something went wrong.'
-}

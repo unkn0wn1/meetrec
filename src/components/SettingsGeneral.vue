@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { version } from '../../package.json'
 import { effectiveDestination } from '../../electron/shared/destination'
 import SettingsMeetingSearch from '@/components/SettingsMeetingSearch.vue'
@@ -18,6 +19,7 @@ const settings = useSettingsStore()
 const calendar = useCalendarStore()
 const updater = useUpdaterStore()
 const recording = useRecordingSessionStore()
+const router = useRouter()
 
 const updateBusy = computed(
   () => updater.snapshot.phase === 'checking' || updater.snapshot.phase === 'downloading'
@@ -185,5 +187,15 @@ function onSilenceSeconds(event: Event): void {
     </div>
 
     <SettingsMeetingSearch />
+
+    <div class="border-t pt-4">
+      <button
+        type="button"
+        class="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+        @click="router.push({ name: 'onboarding' })"
+      >
+        Run setup wizard again
+      </button>
+    </div>
   </section>
 </template>

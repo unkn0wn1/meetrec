@@ -117,7 +117,8 @@ export function buildSettingsSnapshot(input: {
     autoRecord: input.settings.autoRecord,
     silenceAutoStop: input.settings.silenceAutoStop,
     silenceAutoStopSeconds: input.settings.silenceAutoStopSeconds,
-    capture: input.settings.capture
+    capture: input.settings.capture,
+    onboardingCompleted: input.settings.onboardingCompleted
   }
 }
 

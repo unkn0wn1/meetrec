@@ -323,4 +323,34 @@ describe('app settings', () => {
     expect(broken.legacy).toBe(true)
     expect(broken.settings.capture).toEqual({ micId: null, renderId: null })
   })
+
+  it('persists onboardingCompleted without marking older files legacy', () => {
+    const missing = parseAppSettings(
+      JSON.stringify({
+        voiceProviderId: 'openai',
+        aiProviderId: 'xai-key',
+        models: defaultAppSettings().models
+      })
+    )
+    expect(missing.legacy).toBe(false)
+    expect(missing.settings.onboardingCompleted).toBe(false)
+
+    const done = parseAppSettings(
+      JSON.stringify({
+        ...defaultAppSettings(),
+        onboardingCompleted: true
+      })
+    )
+    expect(done.legacy).toBe(false)
+    expect(done.settings.onboardingCompleted).toBe(true)
+
+    const invalid = parseAppSettings(
+      JSON.stringify({
+        ...defaultAppSettings(),
+        onboardingCompleted: 'yes'
+      })
+    )
+    expect(invalid.legacy).toBe(true)
+    expect(invalid.settings.onboardingCompleted).toBe(false)
+  })
 })

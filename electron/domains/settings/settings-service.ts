@@ -25,6 +25,7 @@ import {
   resolveRoleAuth,
   runLiveValidation,
   runProviderTest,
+  runSettingsMigration,
   toSecretsView
 } from './provider-probe-runner'
 import { readProviderToken } from './provider-token'
@@ -230,6 +231,12 @@ export class SettingsService {
     )
   }
 
+  async completeOnboarding(): Promise<SettingsStatus> {
+    return this.patchSettings((s) =>
+      s.onboardingCompleted ? null : { ...s, onboardingCompleted: true }
+    )
+  }
+
   private async patchSettings(
     mutate: (current: AppSettings) => AppSettings | null,
     onChanged?: () => void
@@ -335,15 +342,18 @@ export class SettingsService {
 
   private migrateIfNeeded(): Promise<void> {
     if (this.migrated) return Promise.resolve()
-    if (!this.migrating) {
-      this.migrating = (async () => {
-        const parsed = await readAppSettings(this.deps.userDataDir(), this.proxyUrlOptions())
-        if (parsed.legacy) await this.saveSettings(parsed.settings)
+    this.migrating ??= runSettingsMigration({
+      userDataDir: this.deps.userDataDir(),
+      secrets: this.deps.secrets,
+      env: this.env(),
+      isPackaged: this.isPackaged()
+    })
+      .then(() => {
         this.migrated = true
-      })().finally(() => {
+      })
+      .finally(() => {
         this.migrating = null
       })
-    }
     return this.migrating
   }
 
@@ -365,23 +375,15 @@ export class SettingsService {
     })
   }
 
-  private async secretView(): Promise<StoredSecretsView> {
-    return toSecretsView(await this.deps.secrets.readBag())
-  }
+  private secretView = async (): Promise<StoredSecretsView> =>
+    toSecretsView(await this.deps.secrets.readBag())
 
-  private proxyUrlOptions(): { isPackaged: boolean; env: NodeJS.ProcessEnv } {
-    return { isPackaged: this.isPackaged(), env: this.env() }
-  }
+  private proxyUrlOptions = (): { isPackaged: boolean; env: NodeJS.ProcessEnv } => ({
+    isPackaged: this.isPackaged(),
+    env: this.env()
+  })
 
-  private isPackaged(): boolean {
-    return this.deps.isPackaged ?? true
-  }
-
-  private env(): NodeJS.ProcessEnv {
-    return this.deps.env ?? process.env
-  }
-
-  private now(): number {
-    return this.deps.now?.() ?? Date.now()
-  }
+  private isPackaged = (): boolean => this.deps.isPackaged ?? true
+  private env = (): NodeJS.ProcessEnv => this.deps.env ?? process.env
+  private now = (): number => this.deps.now?.() ?? Date.now()
 }

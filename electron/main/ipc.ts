@@ -204,6 +204,9 @@ export function registerAppIpc(
     if (!parsed) return Promise.reject(new Error('Choose audio devices.'))
     return settings.setCaptureDevices(parsed)
   })
+  ipcMain.handle(IPC.settingsCompleteOnboarding, (): Promise<SettingsStatus> =>
+    settings.completeOnboarding()
+  )
 }
 
 function parseSilenceAutoStop(input: unknown): { enabled: boolean; seconds: number } | null {

@@ -1,6 +1,11 @@
 import type { ManagedProxyInfo, ProviderId, ProviderRole } from '../../shared/ipc-contract'
-import { providerGateHint, type ActiveAuth, type StoredSecretsView } from '../providers/auth'
-import { isProviderId } from '../providers/ids'
+import {
+  isProviderConfigured,
+  providerGateHint,
+  type ActiveAuth,
+  type StoredSecretsView
+} from '../providers/auth'
+import { isProviderId, PROVIDER_IDS } from '../providers/ids'
 import { listProviderModels } from '../providers/list-models'
 import { validateOpenAiApiKey } from '../providers/openai-ping'
 import { probeAi, probeVoice } from '../providers/probes'
@@ -9,7 +14,8 @@ import { validateXaiApiKey } from '../providers/xai-ping'
 import type { LiveEntry, ProbePair } from './card-snapshot'
 import { mergeListedModels } from './model-cache'
 import type { ProxySettingsController } from './proxy-controller'
-import type { AppSettings } from './settings-file'
+import type { SecretStore } from './secret-store'
+import { readAppSettings, writeAppSettings, type AppSettings } from './settings-file'
 
 export function requireProviderId(provider: string): asserts provider is ProviderId {
   if (!isProviderId(provider)) throw new Error('Unknown provider.')
@@ -26,6 +32,34 @@ export function toSecretsView(bag: {
     openaiApiKey: bag.openaiApiKey,
     xaiOAuth: Boolean(bag.xaiOAuth),
     proxyOAuth: Boolean(bag.proxyOAuth)
+  }
+}
+
+export function migrateExistingUserOnboarding(
+  settings: AppSettings,
+  secrets: StoredSecretsView,
+  env?: NodeJS.ProcessEnv
+): { settings: AppSettings; changed: boolean } {
+  if (settings.onboardingCompleted) return { settings, changed: false }
+  const hasConfigured = PROVIDER_IDS.some((id) => isProviderConfigured(id, secrets, env))
+  if (!hasConfigured) return { settings, changed: false }
+  return { settings: { ...settings, onboardingCompleted: true }, changed: true }
+}
+
+export async function runSettingsMigration(input: {
+  userDataDir: string
+  secrets: SecretStore
+  env: NodeJS.ProcessEnv
+  isPackaged: boolean
+}): Promise<void> {
+  const proxyOptions = { isPackaged: input.isPackaged, env: input.env }
+  const [parsed, bag] = await Promise.all([
+    readAppSettings(input.userDataDir, proxyOptions),
+    input.secrets.readBag()
+  ])
+  const onboard = migrateExistingUserOnboarding(parsed.settings, toSecretsView(bag), input.env)
+  if (parsed.legacy || onboard.changed) {
+    await writeAppSettings(input.userDataDir, onboard.settings, proxyOptions)
   }
 }
 

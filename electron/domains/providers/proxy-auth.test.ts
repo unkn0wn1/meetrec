@@ -251,6 +251,8 @@ describe('org-proxy OAuth PKCE flow, safeStorage persistence & refresh deduplica
 
     const status = await service.connectProxy(proxy.baseUrl)
     const card = status.cards.find((c) => c.id === 'org-proxy')
+    expect(status.voiceProviderId).toBe('org-proxy')
+    expect(status.aiProviderId).toBe('org-proxy')
     expect(card?.configured).toBe(true)
     expect(card?.live).toBe('ok')
     expect(card?.label).toBe('Animal Aid Unlimited')

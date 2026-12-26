@@ -228,6 +228,56 @@ describe('SettingsService model catalog', () => {
     expect(again.settings.silenceAutoStop).toBe(false)
     expect(again.settings.silenceAutoStopSeconds).toBe(90)
   })
+
+  it('keeps onboardingCompleted false for fresh installs and persists completeOnboarding()', async () => {
+    const dir = tempDir()
+    const service = createService(dir, routedFetch({}, []), () => 0)
+
+    const initial = await service.status()
+    expect(initial.onboardingCompleted).toBe(false)
+
+    const done = await service.completeOnboarding()
+    expect(done.onboardingCompleted).toBe(true)
+
+    const saved = await readAppSettings(dir)
+    expect(saved.settings.onboardingCompleted).toBe(true)
+  })
+
+  it('auto-marks existing configured users (saved key or env key) as onboardingCompleted on startup', async () => {
+    const dirSaved = tempDir()
+    const secrets = new SecretStore({
+      userDataDir: () => dirSaved,
+      safeStorage: plainStorage,
+      warn: () => undefined
+    })
+    await secrets.writeOpenAiApiKey('oa-existing-user')
+
+    const upgraded = new SettingsService({
+      secrets,
+      userDataDir: () => dirSaved,
+      env: {},
+      fetchImpl: routedFetch({}, []),
+      now: () => 0
+    })
+    const status = await upgraded.status()
+    expect(status.onboardingCompleted).toBe(true)
+    expect((await readAppSettings(dirSaved)).settings.onboardingCompleted).toBe(true)
+
+    const dirEnv = tempDir()
+    const envService = new SettingsService({
+      secrets: new SecretStore({
+        userDataDir: () => dirEnv,
+        safeStorage: plainStorage,
+        warn: () => undefined
+      }),
+      userDataDir: () => dirEnv,
+      env: { XAI_API_KEY: 'xai-from-env' },
+      fetchImpl: routedFetch({}, []),
+      now: () => 0
+    })
+    expect((await envService.status()).onboardingCompleted).toBe(true)
+    expect((await readAppSettings(dirEnv)).settings.onboardingCompleted).toBe(true)
+  })
 })
 
 function tempDir(): string {
