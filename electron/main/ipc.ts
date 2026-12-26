@@ -8,7 +8,7 @@ import {
   type AudioProbeOptions
 } from '../capture'
 import { parseLibraryDeleteOptions } from '../domains/recording/delete-options'
-import { calendarSummary, type RecordingCalendarLink } from '../domains/recording/meta'
+import { calendarSummary, cloudStateView, type RecordingMeta } from '../domains/recording/meta'
 import type { LibraryService } from '../domains/recording/library'
 import {
   runAfterSavedHook,
@@ -316,18 +316,25 @@ async function withJobProgress<T>(
   }
 }
 
-function toMetaView(meta: {
-  id: string
-  startedAt: string
-  endedAt: string | null
-  durationMs: number
-  speakers: RecordingMetaView['speakers']
-  topic: string | null
-  captureMode: RecordingMetaView['captureMode']
-  note: string | null
-  title: string | null
-  calendar: RecordingCalendarLink | null
-}): RecordingMetaView {
+function toMetaView(
+  meta: Pick<
+    RecordingMeta,
+    | 'id'
+    | 'startedAt'
+    | 'endedAt'
+    | 'durationMs'
+    | 'speakers'
+    | 'topic'
+    | 'captureMode'
+    | 'note'
+    | 'title'
+    | 'calendar'
+    | 'uploads'
+    | 'cloudStatus'
+    | 'cloudError'
+    | 'cloudProvider'
+  >
+): RecordingMetaView {
   return {
     id: meta.id,
     startedAt: meta.startedAt,
@@ -342,7 +349,8 @@ function toMetaView(meta: {
     captureMode: meta.captureMode,
     note: meta.note,
     title: meta.title,
-    calendar: calendarSummary(meta.calendar)
+    calendar: calendarSummary(meta.calendar),
+    ...cloudStateView(meta)
   }
 }
 

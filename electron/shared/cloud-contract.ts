@@ -1,3 +1,6 @@
+export type CloudUploadStatus = 'uploaded' | 'uploading' | 'failed'
+export type CloudUploadProvider = 'google' | 'microsoft'
+
 export interface CloudUploadResult {
   ok: boolean
   message: string
@@ -5,10 +8,17 @@ export interface CloudUploadResult {
 
 export interface CloudUploadInput {
   recordingId: string
-  provider: 'google' | 'microsoft'
+  provider: CloudUploadProvider
 }
 
 export interface CloudSetUploadInput {
-  provider: 'google' | 'microsoft'
+  provider: CloudUploadProvider
   enabled: boolean
+}
+
+export interface CloudStatusChangeEvent {
+  recordingId: string
+  cloudStatus: CloudUploadStatus
+  cloudError: string | null
+  cloudProvider: CloudUploadProvider
 }

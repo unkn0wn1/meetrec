@@ -134,19 +134,10 @@ describe('AppShell global consent reminder tracked per recordingId', () => {
       },
       search: {
         get: vi.fn(async () => ({
-          prefs: {
-            enabled: false,
-            indexAfterTranscript: true,
-            indexAfterSummary: true,
-            idleCatchUp: false
-          },
-          phase: 'off',
-          modelsReady: false,
-          download: null,
-          index: { running: false, currentId: null },
-          error: null,
-          records: {},
-          runtime: { nodeOk: false, qmdOnPath: false, installed: false, needsDownload: true }
+          phase: 'ready',
+          indexedCount: 0,
+          lastIndexedAt: null,
+          error: null
         })),
         onChanged: vi.fn(() => () => undefined)
       }

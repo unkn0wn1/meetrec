@@ -31,6 +31,9 @@ export interface CalendarSummary {
   attendees: { name: string; email: string | null }[]
 }
 
+export type CloudUploadStatus = 'uploaded' | 'uploading' | 'failed'
+export type CloudUploadProvider = 'google' | 'microsoft'
+
 export interface RecordingMeta {
   id: string
   startedAt: string
@@ -45,6 +48,9 @@ export interface RecordingMeta {
   calendar: RecordingCalendarLink | null
   recovered?: boolean
   uploads?: RecordingUploads
+  cloudStatus?: CloudUploadStatus | null
+  cloudError?: string | null
+  cloudProvider?: CloudUploadProvider | null
   paths: {
     audio: string
     transcript: string
@@ -91,6 +97,22 @@ export function uploadFlags(uploads: RecordingUploads | undefined): {
     hasGoogleDrive: hasUploadId(uploads?.google?.files),
     hasOneDrive: hasUploadId(uploads?.microsoft?.files)
   }
+}
+
+export function cloudStateView(
+  meta: Pick<RecordingMeta, 'uploads' | 'cloudStatus' | 'cloudError' | 'cloudProvider'>
+): {
+  cloudStatus: CloudUploadStatus | null
+  cloudError: string | null
+  cloudProvider: CloudUploadProvider | null
+} {
+  const flags = uploadFlags(meta.uploads)
+  const cloudStatus: CloudUploadStatus | null =
+    meta.cloudStatus ?? (flags.hasGoogleDrive || flags.hasOneDrive ? 'uploaded' : null)
+  const cloudProvider: CloudUploadProvider | null =
+    meta.cloudProvider ?? (flags.hasGoogleDrive ? 'google' : flags.hasOneDrive ? 'microsoft' : null)
+  const cloudError = cloudStatus === 'failed' ? (meta.cloudError ?? 'Upload failed.') : null
+  return { cloudStatus, cloudError, cloudProvider }
 }
 
 function hasUploadId(files: UploadFileIds | undefined): boolean {
@@ -180,6 +202,7 @@ export function parseMeta(raw: string): RecordingMeta | null {
     calendar: parseCalendarLink(record.calendar),
     ...(record.recovered === true ? { recovered: true } : {}),
     ...uploadField(parseUploads(record.uploads)),
+    ...cloudStatusFields(record),
     paths: {
       audio: typeof pathRecord.audio === 'string' ? pathRecord.audio : 'audio.wav',
       transcript:
@@ -191,6 +214,34 @@ export function parseMeta(raw: string): RecordingMeta | null {
 
 function uploadField(uploads: RecordingUploads | undefined): { uploads?: RecordingUploads } {
   return uploads ? { uploads } : {}
+}
+
+function cloudStatusFields(record: Record<string, unknown>): {
+  cloudStatus?: CloudUploadStatus
+  cloudError?: string | null
+  cloudProvider?: CloudUploadProvider
+} {
+  const result: {
+    cloudStatus?: CloudUploadStatus
+    cloudError?: string | null
+    cloudProvider?: CloudUploadProvider
+  } = {}
+  if (
+    record.cloudStatus === 'uploaded' ||
+    record.cloudStatus === 'uploading' ||
+    record.cloudStatus === 'failed'
+  ) {
+    result.cloudStatus = record.cloudStatus
+  }
+  if (typeof record.cloudError === 'string' && record.cloudError.trim()) {
+    result.cloudError = record.cloudError.trim()
+  } else if (record.cloudError === null) {
+    result.cloudError = null
+  }
+  if (record.cloudProvider === 'google' || record.cloudProvider === 'microsoft') {
+    result.cloudProvider = record.cloudProvider
+  }
+  return result
 }
 
 function parseUploads(value: unknown): RecordingUploads | undefined {

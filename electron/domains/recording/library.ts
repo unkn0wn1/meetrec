@@ -18,7 +18,13 @@ import { saveTranscript } from '../transcript/job'
 import { parseTranscript, type TranscriptDocument } from '../transcript/parse'
 import { resolveLibraryAudio } from './encode-mp3'
 import { LIBRARY_AUDIO_FILE, libraryAudioContentType, recordingLayout } from './layout'
-import { applySpeakerNames, uploadFlags, type RecordingMeta, type RecordingUploads } from './meta'
+import {
+  applySpeakerNames,
+  cloudStateView,
+  uploadFlags,
+  type RecordingMeta,
+  type RecordingUploads
+} from './meta'
 import {
   deleteRecording,
   loadRecording,
@@ -187,7 +193,8 @@ function toListItem(stored: StoredRecording): LibraryListItem {
     speakerCount: stored.meta.speakers.length,
     hasTranscript: stored.flags.hasTranscript,
     hasSummary: stored.flags.hasSummary,
-    ...uploadFlags(stored.meta.uploads)
+    ...uploadFlags(stored.meta.uploads),
+    ...cloudStateView(stored.meta)
   }
 }
 

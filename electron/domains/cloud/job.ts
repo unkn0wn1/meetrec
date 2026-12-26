@@ -1,58 +1,106 @@
-import { stat, readFile } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { isSafeRecordingId } from '../../capture/paths'
 import { resolveLibraryAudio } from '../recording/encode-mp3'
 import { CAPTURE_AUDIO_FILE, recordingLayout } from '../recording/layout'
 import { migrateLibraryFolder, readMeta, writeMeta } from '../recording/store'
-import type { RecordingMeta, RecordingUploads } from '../recording/meta'
+import type {
+  CloudUploadProvider,
+  CloudUploadStatus,
+  RecordingMeta,
+  RecordingUploads
+} from '../recording/meta'
+import { withFileChunkSource } from './chunk-reader'
 import { CloudHttpError, ensureMeetrecFolder, uploadDriveFile } from './google-drive'
 import { artifactName } from './names'
 import { uploadOneDriveFile } from './onedrive'
+import { sanitizeCloudError, type CloudRetryOptions } from './retry'
 
 export interface CloudUploadResult {
   ok: boolean
   message: string
 }
 
-type Kind = 'audio' | 'transcript' | 'summary'
+export interface CloudStatusChangeEvent {
+  recordingId: string
+  cloudStatus: CloudUploadStatus
+  cloudError: string | null
+  cloudProvider: CloudUploadProvider
+}
 
-export async function uploadRecording(input: {
+export interface UploadRecordingInput {
   recordingsRoot: string
   recordingId: string
-  provider: 'google' | 'microsoft'
+  provider: CloudUploadProvider
   getAccess: (force?: boolean) => Promise<string>
   fetchImpl?: typeof fetch
   getActiveRecordingId?: () => string | null
-}): Promise<CloudUploadResult> {
+  retry?: CloudRetryOptions
+  onStatusChange?: (event: CloudStatusChangeEvent) => void
+}
+
+type Kind = 'audio' | 'transcript' | 'summary'
+
+interface FileSpec {
+  kind: Kind
+  path: string
+  mime: string
+  audioExtension?: 'mp3' | 'wav'
+}
+
+export async function uploadRecording(input: UploadRecordingInput): Promise<CloudUploadResult> {
   if (!isSafeRecordingId(input.recordingId)) {
     return { ok: false, message: 'That recording was not found.' }
   }
+  if (input.getActiveRecordingId?.() === input.recordingId) {
+    return { ok: false, message: 'Stop the recording before uploading it.' }
+  }
+
+  await setCloudStatus(input, 'uploading', null)
+
   try {
     await runUpload(input, false)
+    await setCloudStatus(input, 'uploaded', null)
     return { ok: true, message: 'Uploaded.' }
   } catch (error) {
-    if (!(error instanceof CloudHttpError) || error.status !== 401) {
-      return { ok: false, message: safeMessage(error) }
+    if (error instanceof CloudHttpError && error.status === 401) {
+      try {
+        await runUpload(input, true)
+        await setCloudStatus(input, 'uploaded', null)
+        return { ok: true, message: 'Uploaded.' }
+      } catch (retryError) {
+        const message = sanitizeCloudError(retryError)
+        await setCloudStatus(input, 'failed', message)
+        return { ok: false, message }
+      }
     }
-    try {
-      await runUpload(input, true)
-      return { ok: true, message: 'Uploaded.' }
-    } catch (retry) {
-      return { ok: false, message: safeMessage(retry) }
-    }
+    const message = sanitizeCloudError(error)
+    await setCloudStatus(input, 'failed', message)
+    return { ok: false, message }
   }
 }
 
-async function runUpload(
-  input: {
-    recordingsRoot: string
-    recordingId: string
-    provider: 'google' | 'microsoft'
-    getAccess: (force?: boolean) => Promise<string>
-    fetchImpl?: typeof fetch
-    getActiveRecordingId?: () => string | null
-  },
-  force: boolean
+async function setCloudStatus(
+  input: UploadRecordingInput,
+  cloudStatus: CloudUploadStatus,
+  cloudError: string | null
 ): Promise<void> {
+  const existing = await readMeta(input.recordingsRoot, input.recordingId)
+  if (!existing) return
+  await writeMeta(input.recordingsRoot, {
+    ...existing,
+    cloudStatus,
+    cloudError,
+    cloudProvider: input.provider
+  })
+  input.onStatusChange?.({
+    recordingId: input.recordingId,
+    cloudStatus,
+    cloudError,
+    cloudProvider: input.provider
+  })
+}
+
+async function runUpload(input: UploadRecordingInput, force: boolean): Promise<void> {
   if (input.getActiveRecordingId?.() === input.recordingId) {
     throw new Error('Stop the recording before uploading it.')
   }
@@ -68,18 +116,22 @@ async function runUpload(
   const token = await input.getAccess(force)
   if (input.provider === 'google') {
     const folderId =
-      meta.uploads?.google?.folderId || (await ensureMeetrecFolder(token, input.fetchImpl))
+      meta.uploads?.google?.folderId ||
+      (await ensureMeetrecFolder(token, input.fetchImpl, input.retry))
     let uploads = withFolder(meta.uploads, folderId)
     for (const file of files) {
-      const id = await uploadDriveFile({
-        accessToken: token,
-        folderId,
-        name: artifactName({ ...meta, kind: file.kind, audioExtension: file.audioExtension }),
-        mimeType: file.mime,
-        body: file.body,
-        fileId: uploads.google?.files[file.kind],
-        fetchImpl: input.fetchImpl
-      })
+      const id = await withFileChunkSource(file.path, (source) =>
+        uploadDriveFile({
+          accessToken: token,
+          folderId,
+          name: artifactName({ ...meta, kind: file.kind, audioExtension: file.audioExtension }),
+          mimeType: file.mime,
+          source,
+          fileId: uploads.google?.files[file.kind],
+          fetchImpl: input.fetchImpl,
+          retry: input.retry
+        })
+      )
       uploads = {
         ...uploads,
         google: {
@@ -87,7 +139,13 @@ async function runUpload(
           files: { ...uploads.google?.files, [file.kind]: id }
         }
       }
-      await writeMeta(input.recordingsRoot, { ...meta, uploads })
+      await writeMeta(input.recordingsRoot, {
+        ...meta,
+        uploads,
+        cloudStatus: 'uploading',
+        cloudError: null,
+        cloudProvider: input.provider
+      })
       meta.uploads = uploads
     }
     return
@@ -95,17 +153,26 @@ async function runUpload(
   let uploads = meta.uploads ?? {}
   for (const file of files) {
     const name = artifactName({ ...meta, kind: file.kind, audioExtension: file.audioExtension })
-    const id = await uploadOneDriveFile({
-      accessToken: token,
-      name,
-      body: file.body,
-      fetchImpl: input.fetchImpl
-    })
+    const id = await withFileChunkSource(file.path, (source) =>
+      uploadOneDriveFile({
+        accessToken: token,
+        name,
+        source,
+        fetchImpl: input.fetchImpl,
+        retry: input.retry
+      })
+    )
     uploads = {
       ...uploads,
       microsoft: { files: { ...uploads.microsoft?.files, [file.kind]: id } }
     }
-    await writeMeta(input.recordingsRoot, { ...meta, uploads })
+    await writeMeta(input.recordingsRoot, {
+      ...meta,
+      uploads,
+      cloudStatus: 'uploading',
+      cloudError: null,
+      cloudProvider: input.provider
+    })
     meta.uploads = uploads
   }
 }
@@ -123,13 +190,8 @@ async function presentFiles(
     summaryPath: string
   },
   audio: { path: string; fileName: string; mime: string } | null
-): Promise<{ kind: Kind; mime: string; body: Uint8Array; audioExtension?: 'mp3' | 'wav' }[]> {
-  const specs: {
-    kind: Kind
-    path: string
-    mime: string
-    audioExtension?: 'mp3' | 'wav'
-  }[] = [
+): Promise<FileSpec[]> {
+  const specs: FileSpec[] = [
     { kind: 'transcript', path: layout.transcriptPath, mime: 'application/json' },
     { kind: 'summary', path: layout.summaryPath, mime: 'text/markdown' }
   ]
@@ -141,16 +203,10 @@ async function presentFiles(
       audioExtension: audio.fileName === CAPTURE_AUDIO_FILE ? 'wav' : 'mp3'
     })
   }
-  const present: { kind: Kind; mime: string; body: Uint8Array; audioExtension?: 'mp3' | 'wav' }[] =
-    []
+  const present: FileSpec[] = []
   for (const spec of specs) {
     if (!(await fileExists(spec.path))) continue
-    present.push({
-      kind: spec.kind,
-      mime: spec.mime,
-      body: new Uint8Array(await readFile(spec.path)),
-      ...(spec.audioExtension ? { audioExtension: spec.audioExtension } : {})
-    })
+    present.push(spec)
   }
   return present
 }
@@ -162,12 +218,6 @@ async function fileExists(path: string): Promise<boolean> {
   } catch {
     return false
   }
-}
-
-function safeMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : 'Upload failed.'
-  if (message.length > 180) return 'Upload failed.'
-  return message
 }
 
 export type { RecordingMeta }

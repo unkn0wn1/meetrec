@@ -41,9 +41,13 @@ const CHECKING_MESSAGE = 'Checking for updates…'
 const DOWNLOADING_MESSAGE = 'Downloading update…'
 const READY_WHILE_RECORDING = 'Update ready — restart when you finish recording.'
 
+export const PERIODIC_UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000
+
 export class UpdateService {
   private state: UpdateSnapshot
   private feed: UpdateClient | null = null
+  private periodicTimer: ReturnType<typeof setInterval> | null = null
+  private pendingPeriodicCheck = false
   private readonly listeners = new Set<(snapshot: UpdateSnapshot) => void>()
 
   constructor(private readonly deps: UpdateServiceDeps) {
@@ -118,12 +122,62 @@ export class UpdateService {
     return 'ignore'
   }
 
+  startPeriodicChecks(intervalMs = PERIODIC_UPDATE_CHECK_INTERVAL_MS): () => void {
+    this.stopPeriodicChecks()
+    const block = feedBlock({ packaged: this.deps.packaged, portable: this.deps.portable })
+    if (block.kind === 'skip') {
+      return () => undefined
+    }
+    const period =
+      Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : PERIODIC_UPDATE_CHECK_INTERVAL_MS
+    this.periodicTimer = setInterval(() => {
+      this.runPeriodicCheck()
+    }, period)
+    this.periodicTimer.unref?.()
+    return () => {
+      this.stopPeriodicChecks()
+    }
+  }
+
+  stopPeriodicChecks(): void {
+    if (this.periodicTimer !== null) {
+      clearInterval(this.periodicTimer)
+      this.periodicTimer = null
+    }
+    this.pendingPeriodicCheck = false
+  }
+
   syncRecording(): void {
-    if (this.state.phase !== 'ready') return
     const recording = this.deps.isRecording()
-    const message = recording ? READY_WHILE_RECORDING : readyMessage(this.state.availableVersion)
-    if (this.state.deferred === recording && this.state.message === message) return
-    this.patch({ deferred: recording, message })
+    if (this.state.phase === 'ready') {
+      const message = recording ? READY_WHILE_RECORDING : readyMessage(this.state.availableVersion)
+      if (this.state.deferred !== recording || this.state.message !== message) {
+        this.patch({ deferred: recording, message })
+      }
+      return
+    }
+    if (!recording && this.pendingPeriodicCheck) {
+      this.pendingPeriodicCheck = false
+      if (this.state.phase !== 'checking' && this.state.phase !== 'downloading') {
+        void this.check()
+      }
+    }
+  }
+
+  private runPeriodicCheck(): void {
+    if (
+      this.state.phase === 'ready' ||
+      this.state.phase === 'checking' ||
+      this.state.phase === 'downloading'
+    ) {
+      return
+    }
+    if (this.deps.isRecording()) {
+      this.pendingPeriodicCheck = true
+      return
+    }
+    this.pendingPeriodicCheck = false
+    void this.check()
   }
 
   private openClient(): UpdateClient {

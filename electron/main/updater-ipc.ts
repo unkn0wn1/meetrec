@@ -28,9 +28,11 @@ export function registerUpdaterIpc(service: UpdateService, logger?: DiagnosticsL
 
 export function scheduleLaunchUpdateCheck(
   window: BrowserWindow,
-  check: () => Promise<UpdateSnapshot>
+  check: () => Promise<UpdateSnapshot>,
+  startPeriodic?: () => () => void
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null
+  const stopPeriodic = startPeriodic?.() ?? null
   const start = (): void => {
     timer = setTimeout(() => {
       timer = null
@@ -43,6 +45,7 @@ export function scheduleLaunchUpdateCheck(
       clearTimeout(timer)
       timer = null
     }
+    stopPeriodic?.()
     window.removeListener('ready-to-show', start)
   }
 }

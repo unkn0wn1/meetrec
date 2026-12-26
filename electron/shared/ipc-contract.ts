@@ -18,7 +18,14 @@ import type {
   RecordingRecoveryNotice,
   RecoveredRecordingView
 } from './capture-contract'
-import type { CloudSetUploadInput, CloudUploadInput, CloudUploadResult } from './cloud-contract'
+import type {
+  CloudSetUploadInput,
+  CloudStatusChangeEvent,
+  CloudUploadInput,
+  CloudUploadProvider,
+  CloudUploadResult,
+  CloudUploadStatus
+} from './cloud-contract'
 import type { RecordingDestination } from './destination'
 import type { DiagnosticsExportResult, LibraryExportSummaryResult } from './diagnostics-contract'
 import type {
@@ -27,7 +34,7 @@ import type {
   ProxyDiscoveryInfo,
   ProxySettingsView
 } from './proxy-contract'
-import type { SearchHit, SearchScheduleInput, SearchSnapshot } from './search-contract'
+import type { SearchHit, SearchSnapshot } from './search-contract'
 import {
   SILENCE_AUTO_STOP_SECONDS_DEFAULT,
   SILENCE_AUTO_STOP_SECONDS_MAX,
@@ -142,6 +149,7 @@ export const IPC = {
   calendarChanged: 'calendar:changed',
   cloudSetUpload: 'cloud:setUpload',
   cloudUpload: 'cloud:upload',
+  cloudChanged: 'cloud:changed',
   updaterGet: 'updater:get',
   updaterCheck: 'updater:check',
   updaterInstall: 'updater:install',
@@ -203,6 +211,9 @@ export interface RecordingMetaView {
   note: string | null
   title: string | null
   calendar: RecordingCalendarView | null
+  cloudStatus: CloudUploadStatus | null
+  cloudError: string | null
+  cloudProvider: CloudUploadProvider | null
 }
 
 export interface LibraryListItem {
@@ -216,6 +227,9 @@ export interface LibraryListItem {
   hasSummary: boolean
   hasGoogleDrive: boolean
   hasOneDrive: boolean
+  cloudStatus: CloudUploadStatus | null
+  cloudError: string | null
+  cloudProvider: CloudUploadProvider | null
 }
 
 export interface TranscriptSegmentView {
@@ -319,6 +333,7 @@ export interface MeetrecApi {
   cloud: {
     setUpload: (input: CloudSetUploadInput) => Promise<CalendarStatus>
     upload: (input: CloudUploadInput) => Promise<CloudUploadResult>
+    onChanged: (listener: (event: CloudStatusChangeEvent) => void) => () => void
   }
   library: {
     list: () => Promise<LibraryListItem[]>
@@ -368,14 +383,8 @@ export interface MeetrecApi {
   }
   search: {
     get: () => Promise<SearchSnapshot>
-    preflight: () => Promise<SearchSnapshot>
-    enable: () => Promise<SearchSnapshot>
-    disable: () => Promise<SearchSnapshot>
-    setSchedule: (input: SearchScheduleInput) => Promise<SearchSnapshot>
-    indexAll: () => Promise<SearchSnapshot>
+    sync: () => Promise<SearchSnapshot>
     rebuild: () => Promise<SearchSnapshot>
-    retry: (id: string) => Promise<SearchSnapshot>
-    cancelDownload: () => Promise<SearchSnapshot>
     query: (text: string) => Promise<SearchHit[]>
     onChanged: (listener: (snapshot: SearchSnapshot) => void) => () => void
   }

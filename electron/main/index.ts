@@ -295,7 +295,11 @@ app.whenReady().then(() => {
     .finally(() => {
       migration.schedule()
     })
-  cancelUpdateCheck = scheduleLaunchUpdateCheck(mainWindow, () => updater.check())
+  cancelUpdateCheck = scheduleLaunchUpdateCheck(
+    mainWindow,
+    () => updater.check(),
+    () => updater.startPeriodicChecks()
+  )
   const calendar = attachCalendar({
     mainWindow,
     secrets,
@@ -311,15 +315,16 @@ app.whenReady().then(() => {
     logger
   })
   calendarService = calendar.service
-  hooks.afterSaved = async (id) => {
-    await uploadIfEnabled(calendar.service, id, () => controller.recordingId(), logger)
-    void migration.trigger()
-  }
   const search = attachSearch({
     userDataDir: userDataDir(),
     recordingsDir: recordingsDir(),
-    isRecording: () => controller.isActive()
+    onWarn: (message) => logger.warn('search', message)
   })
+  hooks.afterSaved = async (id) => {
+    search.notifyRecording(id)
+    await uploadIfEnabled(calendar.service, id, () => controller.recordingId(), logger)
+    void migration.trigger()
+  }
   hooks.afterTranscript = (id) => search.notifyTranscript(id)
   hooks.afterSummary = (id) => search.notifySummary(id)
   hooks.afterSpeakers = (id) => search.notifySpeakers(id)
@@ -377,6 +382,13 @@ app.on('before-quit', (event) => {
   }
   markAppQuitting()
   destroyAllWindows()
+})
+
+app.on('will-quit', () => {
+  cancelUpdateCheck?.()
+  stopCalendar?.()
+  stopSearch?.()
+  stopMigration?.()
 })
 
 app.on('window-all-closed', () => {
