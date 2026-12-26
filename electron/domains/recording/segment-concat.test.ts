@@ -201,11 +201,12 @@ size=N/A time=02:03:04.25 bitrate=N/A speed=950x
     expect(existsSync(join(segDir, 'seg-00001.mp3'))).toBe(true)
   })
 
-  it('concatenates real MP3 segments via real ffmpeg into audio.mp3.tmp -> audio.mp3 with probed duration > 0', async (ctx) => {
+  it('concatenates real MP3 segments via real ffmpeg into audio.mp3.tmp -> audio.mp3 with probed duration > 0', async () => {
     const ffmpeg = await findTestFfmpeg()
     if (!ffmpeg) {
-      ctx.skip()
-      return
+      throw new Error(
+        'ffmpeg binary is required for real segment-concat test (install ffmpeg on PATH, fetch into vendor/ffmpeg, or set FFMPEG_PATH).'
+      )
     }
 
     const dir = tempDir()
