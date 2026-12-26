@@ -186,4 +186,43 @@ describe('FtsSearchIndex (real SQLite FTS5)', () => {
       index.close()
     }
   })
+
+  it('preserves best matching transcript startMs when both summary.md and a transcript turn match', () => {
+    const index = new FtsSearchIndex(':memory:')
+    try {
+      index.upsertRecording(
+        sampleDoc({
+          recordingId: 'rec-both',
+          title: 'Clinic Rabies Update',
+          summary: 'Rabies vaccine rabies supply rabies protocol approved for Q4.',
+          turns: [
+            {
+              speaker: 'Ben',
+              startMs: 10_000,
+              text: 'Let us check ambulance fuel receipts first.'
+            },
+            {
+              speaker: 'Priya Sharma',
+              startMs: 45_000,
+              text: 'We confirmed the rabies cold-chain storage arrived today.'
+            }
+          ],
+          fingerprint: 'fp-both'
+        })
+      )
+
+      const hits = index.search('rabies')
+      expect(hits).toHaveLength(1)
+      expect(hits[0]?.recordingId).toBe('rec-both')
+      expect(hits[0]?.startMs).toBe(45_000)
+
+      // Summary-only match still keeps startMs === null
+      const summaryOnly = index.search('protocol')
+      expect(summaryOnly).toHaveLength(1)
+      expect(summaryOnly[0]?.source).toBe('summary')
+      expect(summaryOnly[0]?.startMs).toBeNull()
+    } finally {
+      index.close()
+    }
+  })
 })

@@ -192,5 +192,5 @@ Once installed, staff open MeetRec, click **Sign in with Animal Aid Unlimited**,
 
 If a staff member hits an issue (audio devices, cloud upload retry, or sign-in):
 
-1. Open **Settings → Help & Diagnostics → Export Diagnostics**.
+1. Open **Settings → Help → Save diagnostics file**.
 2. Send the exported `.txt` bundle to IT. It contains only app/OS versions, redacted settings, and the redacted `main.log` tail — **never** recordings, transcripts, summaries, or OAuth tokens.

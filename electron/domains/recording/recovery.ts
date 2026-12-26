@@ -18,6 +18,8 @@ import {
 import { readSessionJournal, type SessionJournal } from './session-journal'
 import { readMeta, writeMeta } from './store'
 
+export const INTERRUPTED_UPLOAD_ERROR = 'Upload was interrupted before finishing.'
+
 export interface RecoveredRecordingItem {
   id: string
   title: string
@@ -90,6 +92,7 @@ async function recoverFolder(
   const hasSegmentsDir = Boolean(segDirInfo?.isDirectory())
 
   if (!journal && (!hasSegmentsDir || hasMp3)) {
+    await recoverInterruptedUpload(recordingsDir, id, options)
     return
   }
 
@@ -116,6 +119,9 @@ async function recoverFolder(
       endedAt: base.endedAt ?? endedAt,
       durationMs: base.durationMs > 0 ? base.durationMs : durationMs,
       recovered: true,
+      ...(base.cloudStatus === 'uploading'
+        ? { cloudStatus: 'failed' as const, cloudError: INTERRUPTED_UPLOAD_ERROR }
+        : {}),
       paths: { ...base.paths, audio: LIBRARY_AUDIO_FILE }
     }
     await writeMeta(recordingsDir, updated)
@@ -158,6 +164,9 @@ async function recoverFolder(
     endedAt,
     durationMs,
     recovered: true,
+    ...(base.cloudStatus === 'uploading'
+      ? { cloudStatus: 'failed' as const, cloudError: INTERRUPTED_UPLOAD_ERROR }
+      : {}),
     paths: { ...base.paths, audio: LIBRARY_AUDIO_FILE }
   }
   await writeMeta(recordingsDir, updated)
@@ -167,6 +176,22 @@ async function recoverFolder(
     title: displayTitle(updated),
     durationMs,
     segmentCount: result.segmentCount
+  })
+}
+
+async function recoverInterruptedUpload(
+  recordingsDir: string,
+  id: string,
+  options?: RecoveryOptions
+): Promise<void> {
+  if (isExcluded(id, options)) return
+  const existing = await readMeta(recordingsDir, id)
+  if (!existing || existing.cloudStatus !== 'uploading') return
+  if (isExcluded(id, options)) return
+  await writeMeta(recordingsDir, {
+    ...existing,
+    cloudStatus: 'failed',
+    cloudError: INTERRUPTED_UPLOAD_ERROR
   })
 }
 

@@ -183,17 +183,23 @@ export class FtsSearchIndex {
       )
       .all(ftsQuery, candidateLimit) as unknown as SearchRow[]
 
-    const hits: SearchHit[] = []
-    const seen = new Set<string>()
+    const byRecording = new Map<string, SearchHit>()
     for (const row of rows) {
-      if (seen.has(row.recording_id)) continue
-      seen.add(row.recording_id)
-      const source: SearchMatchSource = row.source === 'transcript' ? 'transcript' : 'summary'
-      const startMs =
-        source === 'transcript' && Number.isFinite(row.start_ms) && row.start_ms >= 0
+      const existing = byRecording.get(row.recording_id)
+      const rowStartMs =
+        row.source === 'transcript' && Number.isFinite(row.start_ms) && row.start_ms >= 0
           ? Math.round(row.start_ms)
           : null
-      hits.push({
+      if (existing) {
+        if (existing.startMs === null && rowStartMs !== null && matchesTranscriptContent(row)) {
+          existing.startMs = rowStartMs
+        }
+        continue
+      }
+      if (byRecording.size >= cappedLimit) continue
+      const source: SearchMatchSource = row.source === 'transcript' ? 'transcript' : 'summary'
+      const startMs = source === 'transcript' ? rowStartMs : null
+      byRecording.set(row.recording_id, {
         recordingId: row.recording_id,
         title: row.title,
         date: row.created_at,
@@ -202,9 +208,8 @@ export class FtsSearchIndex {
         startMs,
         score: Math.max(0, -Number(row.rank))
       })
-      if (hits.length >= cappedLimit) break
     }
-    return hits
+    return [...byRecording.values()]
   }
 
   close(): void {
@@ -242,6 +247,13 @@ export class FtsSearchIndex {
       }
     }
   }
+}
+
+function matchesTranscriptContent(row: SearchRow): boolean {
+  return (
+    Boolean(row.body_snippet?.includes(MARK_START)) ||
+    Boolean(row.speaker_snippet?.includes(MARK_START))
+  )
 }
 
 function chooseSnippet(row: SearchRow): string {

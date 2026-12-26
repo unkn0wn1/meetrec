@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { recordingLayout } from './layout'
 import { emptyMeta } from './meta'
-import { recoverInterruptedRecordings } from './recovery'
+import { INTERRUPTED_UPLOAD_ERROR, recoverInterruptedRecordings } from './recovery'
 import { hasSessionJournal, writeSessionJournal } from './session-journal'
 import { readMeta, writeMeta } from './store'
 
@@ -171,5 +171,38 @@ describe('recoverInterruptedRecordings', () => {
     expect(summary.cleanedEmpty).toEqual([])
     expect(await hasSessionJournal(layout.dir)).toBe(true)
     expect(existsSync(join(layout.segmentsDir, 'seg-00000.mp3'))).toBe(true)
+  })
+
+  it('rewrites interrupted cloudStatus uploading to failed with retry message on startup, excluding active recordings', async () => {
+    const root = makeRoot()
+    const stuckId = '2026-09-25T15-00-00-000Z-stuck1'
+    const activeId = '2026-09-25T16-00-00-000Z-activ2'
+
+    for (const id of [stuckId, activeId]) {
+      const layout = recordingLayout(root, id)
+      mkdirSync(layout.dir, { recursive: true })
+      writeFileSync(layout.audioPath, 'valid-mp3')
+      await writeMeta(root, {
+        ...emptyMeta({ id, startedAt: '2026-09-25T15:00:00.000Z', title: 'Sync' }),
+        cloudStatus: 'uploading',
+        cloudError: null,
+        cloudProvider: 'google',
+        paths: { audio: 'audio.mp3', transcript: 'transcript.json', summary: 'summary.md' }
+      })
+    }
+
+    const summary = await recoverInterruptedRecordings(root, {
+      getActiveRecordingId: () => activeId
+    })
+
+    expect(summary.failed).toEqual([])
+    const stuckMeta = await readMeta(root, stuckId)
+    expect(stuckMeta?.cloudStatus).toBe('failed')
+    expect(stuckMeta?.cloudError).toBe(INTERRUPTED_UPLOAD_ERROR)
+    expect(stuckMeta?.cloudProvider).toBe('google')
+
+    const activeMeta = await readMeta(root, activeId)
+    expect(activeMeta?.cloudStatus).toBe('uploading')
+    expect(activeMeta?.cloudError).toBeNull()
   })
 })

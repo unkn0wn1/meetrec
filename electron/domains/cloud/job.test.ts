@@ -206,6 +206,69 @@ describe('uploadRecording status persistence', () => {
     ])
   })
 
+  it('re-reads fresh meta.json before each cloud patch so mid-upload speaker and topic updates survive', async () => {
+    const root = makeTempDir()
+    const id = '2026-11-15T11-00-00-000Z-merge1'
+    const folder = join(root, id)
+    mkdirSync(folder, { recursive: true })
+    await writeMeta(root, {
+      ...emptyMeta({ id, startedAt: '2026-11-15T11:00:00.000Z', title: 'Standup' }),
+      speakers: [{ id: 'speaker-1', label: 'Speaker 1', name: '' }],
+      topic: null,
+      paths: { audio: 'audio.mp3', transcript: 'transcript.json', summary: 'summary.md' }
+    })
+    writeFileSync(join(folder, 'audio.mp3'), Buffer.from('fake-mp3-bytes'))
+    writeFileSync(join(folder, 'summary.md'), 'Summary text')
+
+    let mutatedMidUpload = false
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/drive/v3/files?q=')) {
+        return new Response(JSON.stringify({ files: [{ id: 'folder-55' }] }), { status: 200 })
+      }
+      if (url.includes('uploadType=resumable')) {
+        return new Response('', {
+          status: 200,
+          headers: { location: 'https://upload.example/resumable-merge' }
+        })
+      }
+      if (init?.method === 'PUT') {
+        if (!mutatedMidUpload) {
+          mutatedMidUpload = true
+          // Simulate concurrent speaker rename and summary topic update while upload is in flight.
+          const current = (await readMeta(root, id))!
+          await writeMeta(root, {
+            ...current,
+            speakers: [{ id: 'speaker-1', label: 'Speaker 1', name: 'Dr. Kavita' }],
+            topic: 'Clinic Vaccine Plan'
+          })
+        }
+        return new Response(JSON.stringify({ id: `drive-file-${Math.random()}` }), { status: 200 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }) as typeof fetch
+
+    const result = await uploadRecording({
+      recordingsRoot: root,
+      recordingId: id,
+      provider: 'google',
+      getAccess: async () => 'token-1',
+      fetchImpl,
+      retry: { maxAttempts: 1, baseDelayMs: 0, sleep: async () => undefined }
+    })
+
+    expect(result).toEqual({ ok: true, message: 'Uploaded.' })
+    const finalMeta = await readMeta(root, id)
+    expect(finalMeta?.speakers).toEqual([
+      { id: 'speaker-1', label: 'Speaker 1', name: 'Dr. Kavita' }
+    ])
+    expect(finalMeta?.topic).toBe('Clinic Vaccine Plan')
+    expect(finalMeta?.cloudStatus).toBe('uploaded')
+    expect(finalMeta?.cloudError).toBeNull()
+    expect(finalMeta?.uploads?.google?.files.audio).toBeTruthy()
+    expect(finalMeta?.uploads?.google?.files.summary).toBeTruthy()
+  })
+
   it('sanitizes raw network and bearer token errors into safe plain English', () => {
     expect(sanitizeCloudError(new Error('fetch failed ENOTFOUND graph.microsoft.com'))).toBe(
       'Network error while uploading. Check your connection and retry.'
