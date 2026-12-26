@@ -6,7 +6,10 @@ import { effectiveDestination } from '../shared/destination'
 import { IPC } from '../shared/ipc-contract'
 import { recordingsDir } from './recording-controller'
 
-export function registerCloudIpc(calendar: CalendarService): void {
+export function registerCloudIpc(
+  calendar: CalendarService,
+  getActiveRecordingId: () => string | null = () => null
+): void {
   ipcMain.handle(IPC.cloudSetUpload, (_event, input: unknown) => {
     const record = objectInput(input)
     const provider = record.provider
@@ -29,14 +32,16 @@ export function registerCloudIpc(calendar: CalendarService): void {
       recordingsRoot: recordingsDir(),
       recordingId: record.recordingId,
       provider,
-      getAccess: (force = false) => calendar.accessToken(provider, force)
+      getAccess: (force = false) => calendar.accessToken(provider, force),
+      getActiveRecordingId
     })
   })
 }
 
 export async function uploadIfEnabled(
   calendar: CalendarService,
-  recordingId: string
+  recordingId: string,
+  getActiveRecordingId: () => string | null = () => null
 ): Promise<void> {
   const status = await calendar.status()
   const stored = await readAppSettings(app.getPath('userData'))
@@ -53,7 +58,8 @@ export async function uploadIfEnabled(
     recordingsRoot: recordingsDir(),
     recordingId,
     provider: destination,
-    getAccess: (force = false) => calendar.accessToken(destination, force)
+    getAccess: (force = false) => calendar.accessToken(destination, force),
+    getActiveRecordingId
   })
   if (!result.ok) console.warn(result.message)
 }

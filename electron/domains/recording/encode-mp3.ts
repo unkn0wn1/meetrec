@@ -46,6 +46,7 @@ export async function encodeWavToLibraryMp3(
   options?: {
     resolveFfmpeg?: () => Promise<string>
     runFfmpeg?: RunFfmpeg
+    shouldDeleteWav?: () => boolean
   }
 ): Promise<void> {
   const resolveFfmpeg = options?.resolveFfmpeg ?? (() => resolveFfmpegBinary())
@@ -73,7 +74,9 @@ export async function encodeWavToLibraryMp3(
     await rm(partial, { force: true }).catch(() => undefined)
     throw error instanceof Error ? error : new Error(LIBRARY_MP3_FAILURE)
   }
-  await rm(wavPath, { force: true }).catch(() => undefined)
+  if (!options?.shouldDeleteWav || options.shouldDeleteWav()) {
+    await rm(wavPath, { force: true }).catch(() => undefined)
+  }
 }
 
 /** Prefer a non-empty MP3, then a non-empty WAV. The partial name is never chosen. */

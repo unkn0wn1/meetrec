@@ -2,7 +2,15 @@ import { eventHint } from './hint'
 import type { CalendarEvent } from './source'
 
 export type TrayActionId =
-  'show' | 'start' | 'arm' | 'armed' | 'dismiss' | 'cancel-arm' | 'stop' | 'quit'
+  | 'show'
+  | 'start'
+  | 'arm'
+  | 'armed'
+  | 'dismiss'
+  | 'cancel-arm'
+  | 'stop'
+  | 'extend-overtime'
+  | 'quit'
 
 export interface TrayItem {
   id: TrayActionId
@@ -27,6 +35,7 @@ export function buildTrayModel(input: {
   arm: { title: string } | null
   startAllowed: boolean
   next: { title: string; startsAt: string; hint?: string | null } | null
+  overtime?: { title: string } | null
 }): TrayModel {
   const items: TrayItem[] = [{ id: 'show', label: 'Show meetrec' }]
   if (input.prompt && input.startAllowed) {
@@ -40,9 +49,18 @@ export function buildTrayModel(input: {
     items.push({ id: 'armed', label: `Armed: ${input.arm.title}` })
     items.push({ id: 'cancel-arm', label: 'Cancel auto-arm' })
   }
-  if (input.recording) items.push({ id: 'stop', label: 'Stop recording' })
+  if (input.recording && input.overtime) {
+    items.push({ id: 'stop', label: 'Stop & save' })
+    items.push({ id: 'extend-overtime', label: 'Keep recording (+15 min)' })
+  } else if (input.recording) {
+    items.push({ id: 'stop', label: 'Stop recording' })
+  }
   items.push({ id: 'quit', label: 'Quit' })
-  return { tooltip: tooltipFor(input.next), items }
+  const tooltip =
+    input.recording && input.overtime
+      ? `Overtime · ${input.overtime.title}`
+      : tooltipFor(input.next)
+  return { tooltip, items }
 }
 
 function tooltipFor(

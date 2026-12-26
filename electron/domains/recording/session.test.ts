@@ -9,6 +9,7 @@ describe('recording session status', () => {
       startedAt: null,
       captureMode: null,
       note: null,
+      error: null,
       captureSupported: true,
       unsupportedReason: null
     })

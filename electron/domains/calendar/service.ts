@@ -7,6 +7,7 @@ import {
   disconnectGoogle,
   disconnectMicrosoft,
   dismissOccurrence,
+  extendOvertime as extendOvertimeAction,
   fireArm,
   runGraceStop,
   startOccurrence
@@ -23,7 +24,7 @@ import { decideSchedule, noticeBody } from './schedule'
 import { readAutoRecordFlag } from '../settings/settings-file'
 import { cachedEvents, fetchGoogleSnapshot, fetchMicrosoftSnapshot, freshEvents } from './snapshot'
 import { emptyRuntimeState, readState, rememberKey, writeState } from './state-file'
-import { buildCalendarStatus, visibleArm } from './status-view'
+import { activeOvertime, buildCalendarStatus, visibleArm } from './status-view'
 import { buildTrayModel, trayNext } from './tray-model'
 import { cleanCalendarIds, cleanConnectionId, cleanProvider, cleanPurpose } from './validate'
 
@@ -86,12 +87,14 @@ export class CalendarService implements CalendarCore {
       this.lastEncoded = encoded
       this.deps.onStatus(status)
     }
+    const busyRecording = this.deps.recording.status().phase !== 'idle'
     this.deps.onTray(
       buildTrayModel({
         recording: this.deps.recording.status().phase === 'recording',
         prompt: status.prompt,
         arm: status.arm,
-        startAllowed: Boolean(status.prompt) && this.deps.recording.status().phase !== 'recording',
+        startAllowed: Boolean(status.prompt) && !busyRecording,
+        overtime: status.overtime,
         next: trayNext(
           nextRecordableEvent(cachedEvents(this.memory), this.memory.runtime, this.deps.now())
         )
@@ -116,7 +119,7 @@ export class CalendarService implements CalendarCore {
       now,
       events: fresh.events,
       state: this.memory.runtime,
-      recording: this.deps.recording.status().phase === 'recording',
+      recording: this.deps.recording.status().phase !== 'idle',
       snapshotAt: fresh.snapshotAt,
       autoRecord: readAutoRecordFlag(this.deps.userDataDir())
     })
@@ -126,6 +129,7 @@ export class CalendarService implements CalendarCore {
         prompt: decision.prompt,
         arm: visibleArm(this),
         startAllowed: decision.startAllowed,
+        overtime: activeOvertime(this, now),
         next: trayNext(nextRecordableEvent(cachedEvents(this.memory), this.memory.runtime, now))
       })
     )
@@ -224,6 +228,13 @@ export class CalendarService implements CalendarCore {
 
   noteStopped(): Promise<void> {
     return this.run(() => clearLinkedStop(this))
+  }
+
+  extendOvertime(): Promise<CalendarStatus> {
+    return this.run(async () => {
+      await extendOvertimeAction(this)
+      return this.buildStatus()
+    })
   }
 
   refreshSchedule(): Promise<void> {
@@ -351,7 +362,7 @@ export class CalendarService implements CalendarCore {
       now,
       events: fresh.events,
       state: this.memory.runtime,
-      recording: this.deps.recording.status().phase === 'recording',
+      recording: this.deps.recording.status().phase !== 'idle',
       snapshotAt: fresh.snapshotAt,
       autoRecord
     })

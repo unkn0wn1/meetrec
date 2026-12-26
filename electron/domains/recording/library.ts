@@ -49,11 +49,15 @@ export class LibraryService {
       throw new Error(providerGateHint('xai-key'))
     },
     private readonly removeCloudCopies: RemoveCloudCopies = () =>
-      Promise.reject(new Error('Cloud delete is not available.'))
+      Promise.reject(new Error('Cloud delete is not available.')),
+    private readonly getActiveRecordingId: () => string | null = () => null
   ) {}
 
   async list(): Promise<LibraryListItem[]> {
-    const stored = await scanRecordings(this.recordingsDir())
+    const stored = await scanRecordings(this.recordingsDir(), {
+      migrate: false,
+      getActiveRecordingId: this.getActiveRecordingId
+    })
     return stored.map(toListItem)
   }
 
@@ -150,7 +154,10 @@ export class LibraryService {
     if (!isSafeRecordingId(id)) {
       throw new Error('Unknown recording.')
     }
-    const stored = await loadRecording(this.recordingsDir(), id)
+    const stored = await loadRecording(this.recordingsDir(), id, {
+      migrate: false,
+      getActiveRecordingId: this.getActiveRecordingId
+    })
     if (!stored) throw new Error('Recording not found.')
     return stored
   }

@@ -54,7 +54,9 @@ Stop writes `q` to ffmpeg's stdin so the WAV header is flushed. After that, the 
 ## Stop helpers (recording domain, not capture)
 
 - Manual Stop (shipped)
-- Calendar end plus 2 minutes, only for a recording started from that event. Tray Stop or the Record Stop cancels it.
+- Calendar overtime notice at event end plus 2 minutes, only for a recording started from that event. Instead of silently terminating an active meeting, the app emits an overtime banner and tray actions (**Stop & Save** or **Keep Recording (+15 min)**).
 - Near-silence for the Settings threshold when **Stop recording after sustained silence** is on (default off, 30–600 seconds, default 120). Recording tails the live WAV (`pcm_s16le`, 48 kHz) and stops through the normal stop path. It does not tail the MP3. Capture backends stay start/stop only.
+- Unexpected mid-meeting capture exit monitoring: if ffmpeg exits unexpectedly while recording, the controller transitions cleanly out of recording, salvages written audio using its actual WAV PCM duration, and alerts the UI and tray.
+- OS lifecycle stops: `powerMonitor` (`suspend` and `shutdown` with `event.preventDefault()` on Linux/macOS), Windows `query-session-end` / `session-end`, and `before-quit` (including Tray → Quit) flush and save an active recording via the unified stop path before exiting. On interactive Quit, if encoding takes longer than 60s, the app stays alive with a notice so saving finishes cleanly unless the user explicitly clicks Quit a second time.
 
-Capture backend only starts, stops, and reports capture mode plus a note. Policy lives in `recording`.
+Capture backend only starts, stops, reports unexpected exit, and reports capture mode plus a note. Policy lives in `recording`.

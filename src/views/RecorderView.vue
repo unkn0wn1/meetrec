@@ -24,7 +24,7 @@ onMounted(() => {
           "
           role="status"
         >
-          {{ session.isRecording ? 'Recording' : 'Idle' }}
+          {{ session.isStopping ? 'Stopping…' : session.isRecording ? 'Recording' : 'Idle' }}
         </p>
       </div>
 
@@ -56,7 +56,7 @@ onMounted(() => {
 
       <div class="flex gap-3">
         <Button
-          v-if="!session.isRecording"
+          v-if="!session.isRecording && !session.isStopping"
           size="lg"
           class="flex-1"
           :disabled="session.busy || !session.captureSupported"
@@ -69,10 +69,10 @@ onMounted(() => {
           size="lg"
           variant="destructive"
           class="flex-1"
-          :disabled="session.busy"
+          :disabled="session.busy || session.isStopping"
           @click="session.stop()"
         >
-          Stop
+          {{ session.isStopping ? 'Saving…' : 'Stop' }}
         </Button>
       </div>
 

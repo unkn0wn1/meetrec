@@ -52,6 +52,7 @@ export const IPC = {
   calendarList: 'calendar:list',
   calendarSetRecord: 'calendar:setRecord',
   calendarSetCalendars: 'calendar:setCalendars',
+  calendarExtendOvertime: 'calendar:extendOvertime',
   calendarChanged: 'calendar:changed',
   cloudSetUpload: 'cloud:setUpload',
   cloudUpload: 'cloud:upload',
@@ -63,7 +64,7 @@ export const IPC = {
 
 export type CaptureMode = 'mix' | 'mic-only'
 
-export type RecordingPhase = 'idle' | 'recording'
+export type RecordingPhase = 'idle' | 'recording' | 'stopping'
 
 export interface RecordingStatus {
   phase: RecordingPhase
@@ -71,6 +72,8 @@ export interface RecordingStatus {
   startedAt: string | null
   captureMode: CaptureMode | null
   note: string | null
+  /** User-facing error when a recording ends unexpectedly. */
+  error: string | null
   /** False on macOS (and unknown OSes) until a real capture backend ships. */
   captureSupported: boolean
   /** User-facing reason when captureSupported is false. */
@@ -295,6 +298,7 @@ export interface MeetrecApi {
     list: () => Promise<CalendarList>
     setRecord: (input: CalendarRecordInput) => Promise<CalendarStatus>
     setCalendars: (input: CalendarSelectionInput) => Promise<CalendarStatus>
+    extendOvertime: () => Promise<CalendarStatus>
     onChanged: (listener: (status: CalendarStatus) => void) => () => void
   }
   cloud: {

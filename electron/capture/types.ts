@@ -1,8 +1,16 @@
 export type CaptureMode = 'mix' | 'mic-only'
 
+export interface CaptureExitEvent {
+  reason: string
+  exitedAtMs: number
+  code: number | null
+  signal: NodeJS.Signals | null
+}
+
 export interface CaptureStartOptions {
   outPath: string
   sampleRate?: number
+  onUnexpectedExit?: (event: CaptureExitEvent) => void
 }
 
 export interface CaptureStopResult {

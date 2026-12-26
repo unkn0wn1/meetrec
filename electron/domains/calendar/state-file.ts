@@ -17,6 +17,8 @@ export interface CalendarLinkedStop {
   recordingId: string
   stopAt: string
   occurrenceKey: string
+  title?: string | null
+  overtimeNotifiedAt?: string | null
 }
 
 export interface CalendarRuntimeState {
@@ -188,9 +190,18 @@ function parseLink(value: unknown): CalendarLinkedStop | null {
   const record = value as Record<string, unknown>
   if (typeof record.recordingId !== 'string' || typeof record.stopAt !== 'string') return null
   if (typeof record.occurrenceKey !== 'string') return null
-  return {
+  const link: CalendarLinkedStop = {
     recordingId: record.recordingId,
     stopAt: record.stopAt,
     occurrenceKey: record.occurrenceKey
   }
+  if (typeof record.title === 'string' && record.title.trim()) {
+    link.title = record.title
+  }
+  if (typeof record.overtimeNotifiedAt === 'string') {
+    link.overtimeNotifiedAt = record.overtimeNotifiedAt
+  } else if (record.overtimeNotifiedAt === null) {
+    link.overtimeNotifiedAt = null
+  }
+  return link
 }

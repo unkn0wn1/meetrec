@@ -64,6 +64,13 @@ export interface CalendarArmView {
   fireAt: string
 }
 
+export interface CalendarOvertimeNotice {
+  recordingId: string
+  occurrenceKey: string
+  title: string
+  endedAt: string
+}
+
 export interface CalendarStatus {
   connectPending: 'google' | 'microsoft' | null
   /** Account card a reconnect or upload consent is updating. Null adds an account. */
@@ -79,6 +86,7 @@ export interface CalendarStatus {
   upcoming: CalendarEventView[]
   prompt: CalendarPrompt | null
   arm: CalendarArmView | null
+  overtime: CalendarOvertimeNotice | null
 }
 
 export interface CalendarList {

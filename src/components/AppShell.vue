@@ -2,6 +2,7 @@
 import BrandMark from '@/components/BrandMark.vue'
 import MeetingSearchDialog from '@/components/MeetingSearchDialog.vue'
 import ModeNav from '@/components/ModeNav.vue'
+import RecordingAlertBanner from '@/components/RecordingAlertBanner.vue'
 import UpdateBanner from '@/components/UpdateBanner.vue'
 
 defineProps<{
@@ -21,6 +22,7 @@ defineProps<{
       </div>
       <ModeNav />
     </header>
+    <RecordingAlertBanner />
     <UpdateBanner />
     <slot />
     <MeetingSearchDialog />

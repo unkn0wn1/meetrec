@@ -18,6 +18,7 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
   let ticker: ReturnType<typeof setInterval> | null = null
 
   const isRecording = computed(() => phase.value === 'recording')
+  const isStopping = computed(() => phase.value === 'stopping')
 
   function applyStatus(status: {
     phase: RecordingPhase
@@ -25,6 +26,7 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     startedAt: string | null
     captureMode: CaptureMode | null
     note: string | null
+    error?: string | null
     captureSupported: boolean
     unsupportedReason: string | null
   }): void {
@@ -33,8 +35,14 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     startedAt.value = status.startedAt
     captureMode.value = status.captureMode
     note.value = status.note
+    if (status.error) error.value = status.error
+    else if (status.phase === 'recording') error.value = null
     captureSupported.value = status.captureSupported
     unsupportedReason.value = status.unsupportedReason
+  }
+
+  function clearError(): void {
+    error.value = null
   }
 
   function tick(): void {
@@ -129,6 +137,8 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     busy,
     elapsedLabel,
     isRecording,
+    isStopping,
+    clearError,
     refresh,
     start,
     stop

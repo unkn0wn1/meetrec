@@ -2,13 +2,16 @@ import { BrowserWindow, Notification } from 'electron'
 import { isAppQuitting } from './app-lifecycle'
 import { loadWindowIcon } from './app-icon'
 import { loadRenderer, preloadPath } from './renderer-window'
+import { attachWindowSecurity } from './window-security'
 
 export interface CalendarPrompt {
   show: () => void
   hide: () => void
 }
 
-export function createCalendarPrompt(): CalendarPrompt {
+export function createCalendarPrompt(
+  onWindowCreated?: (window: BrowserWindow) => void
+): CalendarPrompt {
   let window: BrowserWindow | null = null
 
   const ensure = (): BrowserWindow => {
@@ -27,9 +30,11 @@ export function createCalendarPrompt(): CalendarPrompt {
         preload: preloadPath(),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false
+        sandbox: true
       }
     })
+    attachWindowSecurity(created)
+    onWindowCreated?.(created)
     created.on('close', (event) => {
       if (isAppQuitting()) return
       event.preventDefault()

@@ -1,22 +1,34 @@
-import { app, BrowserWindow, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, powerMonitor, protocol, safeStorage, session } from 'electron'
 import { optimizer } from '@electron-toolkit/utils'
 import type { CalendarService } from '../domains/calendar/service'
 import { removeUploadedCopies } from '../domains/cloud/remove'
 import { LibraryService } from '../domains/recording/library'
+import { createLibraryMigrationJob } from '../domains/recording/migration-job'
+import { runAfterSavedHook } from '../domains/recording/stop-coordinator'
 import { SecretStore } from '../domains/settings/secret-store'
 import { SettingsService } from '../domains/settings/settings-service'
 import { createElectronFeed, isWindowsPortable } from '../domains/updater/electron-feed'
 import { UpdateService } from '../domains/updater/service'
-import { attachHideToTray, markAppQuitting } from './app-lifecycle'
+import {
+  attachHideToTray,
+  destroyAllWindows,
+  markAppQuitting,
+  showMeetrecWindow
+} from './app-lifecycle'
 import { attachCalendar } from './calendar-runtime'
+import { showCalendarNotice } from './calendar-prompt'
 import { uploadIfEnabled } from './cloud-ipc'
+import { IPC } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
 import { registerLibraryProtocol } from './library-protocol'
+import { createOsLifecycleCoordinator, type OsLifecycleCoordinator } from './os-lifecycle'
+import { createQuitGuard, type QuitGuard } from './quit-guard'
 import { RecordingController, recordingsDir } from './recording-controller'
 import { loadWindowIcon } from './app-icon'
 import { loadRenderer, preloadPath } from './renderer-window'
 import { attachSearch } from './search-ipc'
 import { registerUpdaterIpc, scheduleLaunchUpdateCheck } from './updater-ipc'
+import { attachWindowSecurity, openExternalOrThrow } from './window-security'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -35,6 +47,18 @@ let mainWindow: BrowserWindow | null = null
 let stopCalendar: (() => void) | null = null
 let cancelUpdateCheck: (() => void) | null = null
 let stopSearch: (() => void) | null = null
+let stopMigration: (() => void) | null = null
+let quitGuard: QuitGuard | null = null
+let osLifecycle: OsLifecycleCoordinator | null = null
+
+function attachSessionEndHandlers(window: BrowserWindow): void {
+  window.on('query-session-end', (event) => {
+    void osLifecycle?.onQuerySessionEnd(() => event.preventDefault())
+  })
+  window.on('session-end', () => {
+    void osLifecycle?.onSessionEnd()
+  })
+}
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -49,7 +73,7 @@ function createWindow(): BrowserWindow {
       preload: preloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -58,18 +82,18 @@ function createWindow(): BrowserWindow {
   })
 
   attachHideToTray(window)
-
-  window.webContents.setWindowOpenHandler((details) => {
-    void shell.openExternal(details.url)
-    return { action: 'deny' }
-  })
-
+  attachWindowSecurity(window)
+  attachSessionEndHandlers(window)
   loadRenderer(window)
 
   return window
 }
 
 app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false)
+  })
+
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
@@ -84,10 +108,30 @@ app.whenReady().then(() => {
   const settings = new SettingsService({
     secrets,
     userDataDir,
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: (url) => openExternalOrThrow(url)
   })
   const controller = new RecordingController()
   const hooks: RecordingHooks = {}
+  const stopActiveRecording = (): Promise<unknown> => stopRecording(controller, hooks)
+  const flushActiveRecording = async (): Promise<void> => {
+    await controller.waitForStart()
+    if (controller.status().phase === 'recording') {
+      await stopActiveRecording()
+    } else {
+      await controller.waitUntilSettled()
+    }
+  }
+
+  const migration = createLibraryMigrationJob({
+    recordingsDir,
+    getActiveRecordingId: () => controller.recordingId(),
+    onError: (error) => {
+      console.warn(error instanceof Error ? error.message : 'Library migration failed.')
+    }
+  })
+  stopMigration = () => migration.stop()
+  migration.schedule()
+
   let calendarService: CalendarService | null = null
   const library = new LibraryService(
     recordingsDir,
@@ -99,47 +143,107 @@ app.whenReady().then(() => {
         uploads,
         getAccess: (provider, force = false) => calendar.accessToken(provider, force)
       })
-    }
+    },
+    () => controller.recordingId()
   )
   registerAppIpc(controller, library, settings, hooks)
   const updater = new UpdateService({
     packaged: app.isPackaged,
     portable: isWindowsPortable(),
     currentVersion: app.getVersion(),
-    isRecording: () => controller.status().phase === 'recording',
+    isRecording: () => controller.isActive(),
     createClient: createElectronFeed
   })
   registerUpdaterIpc(updater)
+
+  quitGuard = createQuitGuard({
+    isRecordingActive: () => controller.isActive(),
+    stopRecording: flushActiveRecording,
+    onTimeout: (message) => {
+      showCalendarNotice('Still saving recording', message, () => {
+        if (mainWindow && !mainWindow.isDestroyed()) showMeetrecWindow(mainWindow)
+      })
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send(IPC.recordingChanged, { ...controller.status(), error: message })
+        }
+      }
+    },
+    onCleanup: () => {
+      cancelUpdateCheck?.()
+      stopCalendar?.()
+      stopSearch?.()
+      stopMigration?.()
+    },
+    requestQuit: () => {
+      app.quit()
+    }
+  })
+
+  osLifecycle = createOsLifecycleCoordinator({
+    isRecordingActive: () => controller.isActive(),
+    flushActiveRecording,
+    onReadyToQuit: () => {
+      quitGuard?.allowImmediateQuit()
+      app.quit()
+    }
+  })
+
   mainWindow = createWindow()
   cancelUpdateCheck = scheduleLaunchUpdateCheck(mainWindow, () => updater.check())
   const calendar = attachCalendar({
     mainWindow,
     secrets,
     controller,
+    stopRecording: stopActiveRecording,
     userDataDir,
     onRecordingChange: () => {
       updater.syncRecording()
+    },
+    onPromptWindowCreated: (promptWindow) => {
+      attachSessionEndHandlers(promptWindow)
     }
   })
   calendarService = calendar.service
-  hooks.afterSaved = (id) => uploadIfEnabled(calendar.service, id)
+  hooks.afterSaved = async (id) => {
+    await uploadIfEnabled(calendar.service, id, () => controller.recordingId())
+    void migration.trigger()
+  }
   const search = attachSearch({
     userDataDir: userDataDir(),
     recordingsDir: recordingsDir(),
-    isRecording: () => controller.status().phase === 'recording'
+    isRecording: () => controller.isActive()
   })
   hooks.afterTranscript = (id) => search.notifyTranscript(id)
   hooks.afterSummary = (id) => search.notifySummary(id)
   hooks.afterSpeakers = (id) => search.notifySpeakers(id)
   hooks.afterDelete = (id) => search.notifyDelete(id)
   stopSearch = () => search.stop()
+
   controller.setSilenceStop(() => {
-    void stopRecording(controller, hooks).catch((error: unknown) => {
+    if (!controller.isActive()) return
+    void flushActiveRecording().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Stop failed.'
       if (message === 'Not recording.') return
       console.warn(message)
     })
   })
+  controller.setOnUnexpectedStop((event) => {
+    showCalendarNotice('Recording stopped unexpectedly', event.message, () => {
+      if (mainWindow && !mainWindow.isDestroyed()) showMeetrecWindow(mainWindow)
+    })
+    if (event.salvaged) {
+      void runAfterSavedHook(hooks, event.id)
+    }
+  })
+
+  powerMonitor.on('suspend', () => {
+    void osLifecycle?.onSuspend()
+  })
+  powerMonitor.on('shutdown', ((event?: { preventDefault?: () => void }) => {
+    void osLifecycle?.onShutdown(() => event?.preventDefault?.())
+  }) as () => void)
+
   settings.watchAutoRecord(() => {
     void calendar.service.refreshSchedule()
   })
@@ -152,11 +256,18 @@ app.whenReady().then(() => {
   })
 })
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (quitGuard) {
+    const proceed = quitGuard.onBeforeQuit(() => event.preventDefault())
+    if (!proceed) return
+  } else {
+    cancelUpdateCheck?.()
+    stopCalendar?.()
+    stopSearch?.()
+    stopMigration?.()
+  }
   markAppQuitting()
-  cancelUpdateCheck?.()
-  stopCalendar?.()
-  stopSearch?.()
+  destroyAllWindows()
 })
 
 app.on('window-all-closed', () => {

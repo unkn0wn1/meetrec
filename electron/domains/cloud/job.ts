@@ -21,6 +21,7 @@ export async function uploadRecording(input: {
   provider: 'google' | 'microsoft'
   getAccess: (force?: boolean) => Promise<string>
   fetchImpl?: typeof fetch
+  getActiveRecordingId?: () => string | null
 }): Promise<CloudUploadResult> {
   if (!isSafeRecordingId(input.recordingId)) {
     return { ok: false, message: 'That recording was not found.' }
@@ -48,10 +49,16 @@ async function runUpload(
     provider: 'google' | 'microsoft'
     getAccess: (force?: boolean) => Promise<string>
     fetchImpl?: typeof fetch
+    getActiveRecordingId?: () => string | null
   },
   force: boolean
 ): Promise<void> {
-  await migrateLibraryFolder(input.recordingsRoot, input.recordingId)
+  if (input.getActiveRecordingId?.() === input.recordingId) {
+    throw new Error('Stop the recording before uploading it.')
+  }
+  await migrateLibraryFolder(input.recordingsRoot, input.recordingId, {
+    getActiveRecordingId: input.getActiveRecordingId
+  })
   const meta = await readMeta(input.recordingsRoot, input.recordingId)
   if (!meta) throw new Error('That recording was not found.')
   const layout = recordingLayout(input.recordingsRoot, input.recordingId)

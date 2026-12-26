@@ -1,0 +1,98 @@
+import { EventEmitter } from 'node:events'
+import type { ChildProcess } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
+import { LinuxCapture } from './linux'
+import { WindowsCapture } from './windows'
+import type { CaptureExitEvent } from './types'
+
+function fakeChildProcess(): ChildProcess & { stderr: PassThrough } {
+  const proc = new EventEmitter() as ChildProcess & { stderr: PassThrough }
+  proc.stderr = new PassThrough()
+  proc.stdin = new PassThrough()
+  ;(proc as { exitCode: number | null }).exitCode = null
+  ;(proc as { signalCode: NodeJS.Signals | null }).signalCode = null
+  proc.kill = vi.fn(() => {
+    ;(proc as { exitCode: number | null }).exitCode = 0
+    proc.emit('exit', 0, null)
+    return true
+  })
+  return proc
+}
+
+describe('mid-meeting capture exit monitoring', () => {
+  it('notifies on unexpected mid-meeting ffmpeg exit on Linux', async () => {
+    const child = fakeChildProcess()
+    const capture = new LinuxCapture({
+      which: async () => true,
+      resolveFfmpeg: async () => '/usr/bin/ffmpeg',
+      runText: async (cmd) => {
+        if (cmd === 'pactl') return 'alsa_output.sink\n'
+        return 'Auto-detected sources for pulse:\n* alsa_input.mic [Mic] (none)\n  alsa_output.sink.monitor [Monitor] (none)\n'
+      },
+      spawnProcess: (() => child) as unknown as typeof import('node:child_process').spawn,
+      startGraceMs: 10
+    })
+
+    const events: CaptureExitEvent[] = []
+    await capture.start({
+      outPath: '/tmp/meetrec-test.wav',
+      onUnexpectedExit: (event) => events.push(event)
+    })
+
+    child.stderr.write('PulseAudio connection lost\n')
+    child.emit('exit', 1, null)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]?.code).toBe(1)
+    expect(events[0]?.reason).toContain('PulseAudio connection lost')
+  })
+
+  it('does not fire unexpected exit on intentional stop on Linux', async () => {
+    const child = fakeChildProcess()
+    const capture = new LinuxCapture({
+      which: async () => true,
+      resolveFfmpeg: async () => '/usr/bin/ffmpeg',
+      runText: async (cmd) => {
+        if (cmd === 'pactl') return ''
+        return 'Auto-detected sources for pulse:\n* alsa_input.mic [Mic] (none)\n'
+      },
+      spawnProcess: (() => child) as unknown as typeof import('node:child_process').spawn,
+      startGraceMs: 10
+    })
+
+    const events: CaptureExitEvent[] = []
+    await capture.start({
+      outPath: '/tmp/nonexistent-audio.wav',
+      onUnexpectedExit: (event) => events.push(event)
+    })
+
+    await expect(capture.stop()).rejects.toThrow()
+    expect(events).toHaveLength(0)
+  })
+
+  it('notifies on unexpected mid-meeting ffmpeg exit on Windows', async () => {
+    const child = fakeChildProcess()
+    const capture = new WindowsCapture({
+      resolveFfmpeg: async () => 'C:\\ffmpeg.exe',
+      runText: async (_cmd, args) => {
+        if (args.includes('-devices')) return ' D dshow DirectShow capture\n'
+        return '[dshow @ 0] DirectShow audio devices\n[dshow @ 0]  "Microphone (USB)" (audio)\n'
+      },
+      spawnProcess: (() => child) as unknown as typeof import('node:child_process').spawn,
+      startGraceMs: 10
+    })
+
+    const events: CaptureExitEvent[] = []
+    await capture.start({
+      outPath: 'C:\\temp\\meetrec-test.wav',
+      onUnexpectedExit: (event) => events.push(event)
+    })
+
+    child.stderr.write('Audio device disconnected\n')
+    child.emit('exit', 1, null)
+
+    expect(events).toHaveLength(1)
+    expect(events[0]?.reason).toContain('Audio device disconnected')
+  })
+})

@@ -1,4 +1,4 @@
-import { BrowserWindow, shell } from 'electron'
+import { BrowserWindow } from 'electron'
 import type { TrayActionId } from '../domains/calendar/tray-model'
 import { CalendarService } from '../domains/calendar/service'
 import type { SecretStore } from '../domains/settings/secret-store'
@@ -10,15 +10,18 @@ import { registerCloudIpc } from './cloud-ipc'
 import { createCalendarPrompt, showCalendarNotice } from './calendar-prompt'
 import type { RecordingController } from './recording-controller'
 import { createTray } from './tray'
+import { openExternalOrThrow } from './window-security'
 
 export function attachCalendar(input: {
   mainWindow: BrowserWindow
   secrets: SecretStore
   controller: RecordingController
+  stopRecording: () => Promise<unknown>
   userDataDir: () => string
   onRecordingChange?: () => void
+  onPromptWindowCreated?: (window: BrowserWindow) => void
 }): { stop: () => void; service: CalendarService } {
-  const prompt = createCalendarPrompt()
+  const prompt = createCalendarPrompt(input.onPromptWindowCreated)
   let promptKey: string | null = null
   let service: CalendarService | null = null
 
@@ -26,7 +29,7 @@ export function attachCalendar(input: {
     onTrayAction(
       action,
       input.mainWindow,
-      input.controller,
+      input.stopRecording,
       () => service,
       () => promptKey,
       prompt
@@ -36,8 +39,13 @@ export function attachCalendar(input: {
   service = new CalendarService({
     userDataDir: input.userDataDir,
     secrets: input.secrets,
-    openExternal: (url) => shell.openExternal(url),
-    recording: input.controller,
+    openExternal: (url) => openExternalOrThrow(url),
+    recording: {
+      status: () => input.controller.status(),
+      recordingId: () => input.controller.recordingId(),
+      start: (opts) => input.controller.start(opts),
+      stop: () => input.stopRecording()
+    },
     fetchImpl: fetch,
     now: () => Date.now(),
     onStatus: (status) => {
@@ -53,7 +61,8 @@ export function attachCalendar(input: {
     },
     onNotify: (notice) => {
       showCalendarNotice(notice.title, notice.body, () => {
-        prompt.show()
+        if (promptKey) prompt.show()
+        else showMeetrecWindow(input.mainWindow)
       })
     }
   })
@@ -61,12 +70,12 @@ export function attachCalendar(input: {
   input.controller.setOnChange((status) => {
     broadcast(IPC.recordingChanged, status)
     input.onRecordingChange?.()
-    if (status.phase !== 'recording') void service?.noteStopped()
+    if (status.phase === 'idle') void service?.noteStopped()
     service?.renderTray()
   })
 
   registerCalendarIpc(service)
-  registerCloudIpc(service)
+  registerCloudIpc(service, () => input.controller.recordingId())
   service.start()
   return {
     service,
@@ -79,7 +88,7 @@ export function attachCalendar(input: {
 function onTrayAction(
   action: TrayActionId,
   window: BrowserWindow,
-  controller: RecordingController,
+  stopRecording: () => Promise<unknown>,
   service: () => CalendarService | null,
   promptKey: () => string | null,
   prompt: { show: () => void }
@@ -89,12 +98,13 @@ function onTrayAction(
   if (action === 'show') showMeetrecWindow(window)
   if (action === 'quit') quitMeetrec()
   if (action === 'stop') {
-    void controller.stop().catch((error: unknown) => {
+    void stopRecording().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Stop failed.'
       if (message === 'Not recording.') return
       console.warn(message)
     })
   }
+  if (action === 'extend-overtime') void calendar?.extendOvertime()
   if (action === 'cancel-arm') void calendar?.cancelArm()
   if (!calendar || !key) return
   if (action === 'start') {
