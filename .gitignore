@@ -7,6 +7,7 @@ vendor/ffmpeg/
 dist/
 out/
 recordings/
+native/*/target/
 .env
 .env.*
 !.env.example

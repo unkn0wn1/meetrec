@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci
       - run: npm run typecheck
@@ -22,3 +23,16 @@ jobs:
       - run: npm run format:check
       - run: npm run guard:file-size
       - run: npm run test
+      - run: cargo test --manifest-path native/win-capture/Cargo.toml
+
+  win-capture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --manifest-path native/win-capture/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path native/win-capture/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path native/win-capture/Cargo.toml
+      - run: cargo build --manifest-path native/win-capture/Cargo.toml --release

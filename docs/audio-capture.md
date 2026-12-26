@@ -66,6 +66,10 @@ The Record tab shows the note while recording. A calendar start that is micropho
 
 Stop writes `q\n` to ffmpeg's stdin so the active MP3 segment is flushed cleanly. After that, the recording domain (not the capture backend) stream-copy concatenates the segments into `audio.mp3` and cleans up `session.json` and `segments/`.
 
+## Native Windows WASAPI sidecar (`native/win-capture/`)
+
+`native/win-capture/` builds a standalone Rust binary (`meetrec-capture.exe`) using native Windows WASAPI (`IMMDeviceEnumerator`, `IAudioClient`, `AUDCLNT_STREAMFLAGS_LOOPBACK`, and `IMMNotificationClient` default-device hot-swap) with a pure-Rust resampler and synchronized dual-track mixer (`L` = local microphone, `R` = system render loopback, 48,000 Hz `s16le` PCM on `stdout`, JSONL telemetry on `stderr`, graceful stop on `q`/EOF via `stdin`). It also supports `--list-devices` and `--probe-only`. Wiring it into Electron's `WindowsCapture` backend and installers follows in a separate PR.
+
 ## Stop helpers (recording domain, not capture)
 
 - Manual Stop (shipped)
