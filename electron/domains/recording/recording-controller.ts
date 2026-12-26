@@ -1,6 +1,5 @@
 import { stat } from 'node:fs/promises'
 import type { AudioCapture, CaptureExitEvent, CaptureSupport } from '../../capture'
-import { durationMs } from '../../capture/duration'
 import { buildRecordingFolder } from '../../capture/paths'
 import type {
   RecordingStartResult,
@@ -9,10 +8,10 @@ import type {
 } from '../../shared/ipc-contract'
 import { encodeWavToLibraryMp3 } from './encode-mp3'
 import { CAPTURE_AUDIO_FILE, LIBRARY_AUDIO_FILE, recordingLayout } from './layout'
-import { emptyMeta, type RecordingCalendarLink } from './meta'
+import { emptyMeta, type RecordingCalendarLink, type RecordingMeta } from './meta'
 import { statusFromSession, withCaptureSupport, type ActiveSession } from './session'
 import { createSilenceWatch, type SilenceWatch } from './silence-watch'
-import { readMeta, writeMeta } from './store'
+import { readMeta, wavFileDurationMs, writeMeta } from './store'
 
 export interface UnexpectedStopEvent {
   id: string
@@ -27,13 +26,16 @@ export interface RecordingControllerDeps {
   assertCaptureSupported: () => void
   readSilencePolicy: () => { enabled: boolean; seconds: number }
   encodeMp3?: (wavPath: string, mp3Path: string) => Promise<void>
+  writeMeta?: (recordingsDir: string, meta: RecordingMeta) => Promise<void>
   now?: () => number
 }
 
 export class RecordingController {
   private session: ActiveSession | null = null
   private capture: AudioCapture | null = null
-  private starting = false
+  private startingId: string | null = null
+  private startPromise: Promise<RecordingStartResult> | null = null
+  private pendingUnexpectedExit: { sessionId: string; event: CaptureExitEvent } | null = null
   private stopPromise: Promise<RecordingStopResult> | null = null
   private salvagePromise: Promise<void> | null = null
   private finalizingId: string | null = null
@@ -67,70 +69,49 @@ export class RecordingController {
     )
   }
 
-  /** Returns the active or currently finalizing recording id so migration never touches it. */
+  /** Returns the active, starting, or finalizing recording id so migration never touches it. */
   recordingId(): string | null {
-    return this.session?.id ?? this.finalizingId
+    return this.session?.id ?? this.finalizingId ?? this.startingId
   }
 
   isActive(): boolean {
-    return Boolean(this.session || this.stopPromise || this.salvagePromise)
+    return Boolean(this.session || this.stopPromise || this.salvagePromise || this.startingId)
   }
 
-  async start(input?: {
+  start(input?: {
     title?: string | null
     calendar?: RecordingCalendarLink | null
   }): Promise<RecordingStartResult> {
     if (this.stopPromise || this.salvagePromise) {
-      throw new Error('Still finalizing the previous recording.')
+      return Promise.reject(new Error('Still finalizing the previous recording.'))
     }
-    if (this.session || this.starting) {
-      throw new Error('Already recording.')
+    if (this.session || this.startingId) {
+      return Promise.reject(new Error('Already recording.'))
     }
-    this.starting = true
     this.lastError = null
+    this.clearSilence()
     try {
-      this.clearSilence()
       this.deps.assertCaptureSupported()
-      const root = this.deps.recordingsDir()
-      const nowMs = this.now()
-      const folder = buildRecordingFolder(root, new Date(nowMs))
-      const startedAt = new Date(nowMs).toISOString()
-      const capture = this.deps.createCapture()
-      const started = await capture.start({
-        outPath: folder.audioPath,
-        onUnexpectedExit: (event) => {
-          this.handleUnexpectedExit(folder.id, event)
-        }
-      })
-      await writeMeta(
-        root,
-        emptyMeta({
-          id: folder.id,
-          startedAt,
-          captureMode: started.captureMode,
-          note: started.note,
-          title: input?.title ?? null,
-          calendar: input?.calendar ?? null
-        })
-      )
-      this.capture = capture
-      this.session = {
-        id: folder.id,
-        outPath: folder.audioPath,
-        startedAtMs: Date.parse(startedAt),
-        captureMode: started.captureMode,
-        note: started.note
-      }
-      this.armSilence()
-      this.emit()
-      return {
-        outPath: folder.audioPath,
-        captureMode: started.captureMode,
-        note: started.note
-      }
-    } finally {
-      this.starting = false
+    } catch (error) {
+      return Promise.reject(error)
     }
+
+    const root = this.deps.recordingsDir()
+    const nowMs = this.now()
+    const folder = buildRecordingFolder(root, new Date(nowMs))
+    const startedAt = new Date(nowMs).toISOString()
+    const capture = this.deps.createCapture()
+
+    this.startingId = folder.id
+    this.pendingUnexpectedExit = null
+
+    const run = this.performStart(root, folder, startedAt, capture, input).finally(() => {
+      if (this.startingId === folder.id) this.startingId = null
+      if (this.pendingUnexpectedExit?.sessionId === folder.id) this.pendingUnexpectedExit = null
+      if (this.startPromise === run) this.startPromise = null
+    })
+    this.startPromise = run
+    return run
   }
 
   stop(): Promise<RecordingStopResult> {
@@ -157,9 +138,85 @@ export class RecordingController {
     return job
   }
 
-  /** Wait for any in-flight salvage work to settle (used in tests and graceful quit). */
+  /** Wait for any in-flight start, stop, or salvage work to settle. */
   async waitUntilSettled(): Promise<void> {
-    await Promise.allSettled([this.stopPromise, this.salvagePromise].filter(Boolean))
+    const pending = [this.startPromise, this.stopPromise, this.salvagePromise].filter(Boolean)
+    await Promise.allSettled(pending)
+  }
+
+  /** Wait for an in-flight start() to settle before deciding whether to stop(). */
+  async waitForStart(): Promise<void> {
+    if (this.startPromise) {
+      await this.startPromise.catch(() => undefined)
+    }
+  }
+
+  private async performStart(
+    root: string,
+    folder: { id: string; audioPath: string },
+    startedAt: string,
+    capture: AudioCapture,
+    input?: { title?: string | null; calendar?: RecordingCalendarLink | null }
+  ): Promise<RecordingStartResult> {
+    const started = await capture.start({
+      outPath: folder.audioPath,
+      onUnexpectedExit: (event) => {
+        this.handleUnexpectedExit(folder.id, event)
+      }
+    })
+    const candidate: ActiveSession = {
+      id: folder.id,
+      outPath: folder.audioPath,
+      startedAtMs: Date.parse(startedAt),
+      captureMode: started.captureMode,
+      note: started.note
+    }
+    const metaWriter = this.deps.writeMeta ?? writeMeta
+    try {
+      await metaWriter(
+        root,
+        emptyMeta({
+          id: folder.id,
+          startedAt,
+          captureMode: started.captureMode,
+          note: started.note,
+          title: input?.title ?? null,
+          calendar: input?.calendar ?? null
+        })
+      )
+    } catch (error) {
+      const exited = this.consumePendingExit(folder.id)
+      if (exited) {
+        this.beginSalvage(candidate, exited)
+      } else {
+        await capture.stop().catch(() => undefined)
+      }
+      throw error
+    }
+
+    const exited = this.consumePendingExit(folder.id)
+    if (exited) {
+      this.beginSalvage(candidate, exited)
+      throw new Error(`Recording stopped unexpectedly: ${exited.reason}`)
+    }
+
+    this.capture = capture
+    this.session = candidate
+    this.startingId = null
+    this.armSilence()
+    this.emit()
+    return {
+      outPath: folder.audioPath,
+      captureMode: started.captureMode,
+      note: started.note
+    }
+  }
+
+  private consumePendingExit(sessionId: string): CaptureExitEvent | null {
+    if (this.pendingUnexpectedExit?.sessionId !== sessionId) return null
+    const event = this.pendingUnexpectedExit.event
+    this.pendingUnexpectedExit = null
+    return event
   }
 
   private async finalizeStop(
@@ -211,11 +268,19 @@ export class RecordingController {
   }
 
   private handleUnexpectedExit(sessionId: string, event: CaptureExitEvent): void {
+    if (this.startingId === sessionId) {
+      this.pendingUnexpectedExit = { sessionId, event }
+      return
+    }
     if (!this.session || this.session.id !== sessionId || this.stopPromise) return
     this.clearSilence()
     const session = this.session
     this.session = null
     this.capture = null
+    this.beginSalvage(session, event)
+  }
+
+  private beginSalvage(session: ActiveSession, event: CaptureExitEvent): void {
     this.finalizingId = session.id
     const message = `Recording stopped unexpectedly: ${event.reason}`
     this.lastError = message
@@ -239,7 +304,7 @@ export class RecordingController {
     const endedAt = new Date(exitedAtMs).toISOString()
     const wavInfo = await stat(session.outPath).catch(() => null)
     const salvaged = Boolean(wavInfo?.isFile() && wavInfo.size >= 44)
-    const actualDurationMs = salvaged ? durationMs(session.startedAtMs, exitedAtMs) : 0
+    const actualDurationMs = salvaged ? await wavFileDurationMs(session.outPath) : 0
     const prior = await readMeta(root, session.id)
     const base =
       prior ??

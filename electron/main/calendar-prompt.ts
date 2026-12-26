@@ -9,7 +9,9 @@ export interface CalendarPrompt {
   hide: () => void
 }
 
-export function createCalendarPrompt(): CalendarPrompt {
+export function createCalendarPrompt(
+  onWindowCreated?: (window: BrowserWindow) => void
+): CalendarPrompt {
   let window: BrowserWindow | null = null
 
   const ensure = (): BrowserWindow => {
@@ -32,6 +34,7 @@ export function createCalendarPrompt(): CalendarPrompt {
       }
     })
     attachWindowSecurity(created)
+    onWindowCreated?.(created)
     created.on('close', (event) => {
       if (isAppQuitting()) return
       event.preventDefault()

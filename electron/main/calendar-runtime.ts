@@ -19,8 +19,9 @@ export function attachCalendar(input: {
   stopRecording: () => Promise<unknown>
   userDataDir: () => string
   onRecordingChange?: () => void
+  onPromptWindowCreated?: (window: BrowserWindow) => void
 }): { stop: () => void; service: CalendarService } {
-  const prompt = createCalendarPrompt()
+  const prompt = createCalendarPrompt(input.onPromptWindowCreated)
   let promptKey: string | null = null
   let service: CalendarService | null = null
 

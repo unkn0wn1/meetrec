@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isSafeRecordingId } from '../../capture/paths'
 import { encodeWavToLibraryMp3 } from './encode-mp3'
@@ -242,7 +242,9 @@ async function byteSize(path: string): Promise<number | null> {
   return info.size
 }
 
-export function wavDurationMs(buffer: Buffer): number {
+const MAX_WAV_HEADER_BYTES = 4096
+
+export function wavDurationMs(buffer: Buffer, fileSize?: number): number {
   if (buffer.length < 44) return 0
   if (buffer.toString('ascii', 0, 4) !== 'RIFF') return 0
   if (buffer.toString('ascii', 8, 12) !== 'WAVE') return 0
@@ -251,6 +253,7 @@ export function wavDurationMs(buffer: Buffer): number {
   let channels = 0
   let bits = 0
   let dataBytes = 0
+  let dataStart = -1
   while (offset + 8 <= buffer.length) {
     const id = buffer.toString('ascii', offset, offset + 4)
     const size = buffer.readUInt32LE(offset + 4)
@@ -261,15 +264,39 @@ export function wavDurationMs(buffer: Buffer): number {
       bits = buffer.readUInt16LE(start + 14)
     }
     if (id === 'data') {
-      dataBytes = size
+      dataStart = start
+      if (fileSize !== undefined) {
+        const available = Math.max(0, fileSize - start)
+        dataBytes = size > 0 && size !== 0xffffffff && size <= available ? size : available
+      } else {
+        dataBytes = size > 0 && size !== 0xffffffff ? size : Math.max(0, buffer.length - start)
+      }
       break
     }
     offset = start + size + (size % 2)
   }
-  if (!sampleRate || !channels || !bits || !dataBytes) return 0
+  if (!sampleRate || !channels || !bits || dataStart < 0 || !dataBytes) return 0
   const bytesPerSecond = sampleRate * channels * (bits / 8)
   if (!bytesPerSecond) return 0
   return Math.round((dataBytes / bytesPerSecond) * 1000)
+}
+
+/** Compute PCM duration by reading only the WAV header and file size (handles unclosed WAVs). */
+export async function wavFileDurationMs(wavPath: string): Promise<number> {
+  const handle = await open(wavPath, 'r').catch(() => null)
+  if (!handle) return 0
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.size < 44) return 0
+    const length = Math.min(info.size, MAX_WAV_HEADER_BYTES)
+    const header = Buffer.alloc(length)
+    const { bytesRead } = await handle.read(header, 0, length, 0)
+    return wavDurationMs(header.subarray(0, bytesRead), info.size)
+  } catch {
+    return 0
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
 }
 
 async function fileExists(path: string): Promise<boolean> {

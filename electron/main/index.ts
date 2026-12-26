@@ -18,8 +18,10 @@ import {
 import { attachCalendar } from './calendar-runtime'
 import { showCalendarNotice } from './calendar-prompt'
 import { uploadIfEnabled } from './cloud-ipc'
+import { IPC } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
 import { registerLibraryProtocol } from './library-protocol'
+import { createOsLifecycleCoordinator, type OsLifecycleCoordinator } from './os-lifecycle'
 import { createQuitGuard, type QuitGuard } from './quit-guard'
 import { RecordingController, recordingsDir } from './recording-controller'
 import { loadWindowIcon } from './app-icon'
@@ -47,6 +49,16 @@ let cancelUpdateCheck: (() => void) | null = null
 let stopSearch: (() => void) | null = null
 let stopMigration: (() => void) | null = null
 let quitGuard: QuitGuard | null = null
+let osLifecycle: OsLifecycleCoordinator | null = null
+
+function attachSessionEndHandlers(window: BrowserWindow): void {
+  window.on('query-session-end', (event) => {
+    void osLifecycle?.onQuerySessionEnd(() => event.preventDefault())
+  })
+  window.on('session-end', () => {
+    void osLifecycle?.onSessionEnd()
+  })
+}
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -71,6 +83,7 @@ function createWindow(): BrowserWindow {
 
   attachHideToTray(window)
   attachWindowSecurity(window)
+  attachSessionEndHandlers(window)
   loadRenderer(window)
 
   return window
@@ -100,6 +113,15 @@ app.whenReady().then(() => {
   const controller = new RecordingController()
   const hooks: RecordingHooks = {}
   const stopActiveRecording = (): Promise<unknown> => stopRecording(controller, hooks)
+  const flushActiveRecording = async (): Promise<void> => {
+    await controller.waitForStart()
+    if (controller.status().phase === 'recording') {
+      await stopActiveRecording()
+    } else {
+      await controller.waitUntilSettled()
+    }
+  }
+
   const migration = createLibraryMigrationJob({
     recordingsDir,
     getActiveRecordingId: () => controller.recordingId(),
@@ -133,6 +155,40 @@ app.whenReady().then(() => {
     createClient: createElectronFeed
   })
   registerUpdaterIpc(updater)
+
+  quitGuard = createQuitGuard({
+    isRecordingActive: () => controller.isActive(),
+    stopRecording: flushActiveRecording,
+    onTimeout: (message) => {
+      showCalendarNotice('Still saving recording', message, () => {
+        if (mainWindow && !mainWindow.isDestroyed()) showMeetrecWindow(mainWindow)
+      })
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send(IPC.recordingChanged, { ...controller.status(), error: message })
+        }
+      }
+    },
+    onCleanup: () => {
+      cancelUpdateCheck?.()
+      stopCalendar?.()
+      stopSearch?.()
+      stopMigration?.()
+    },
+    requestQuit: () => {
+      app.quit()
+    }
+  })
+
+  osLifecycle = createOsLifecycleCoordinator({
+    isRecordingActive: () => controller.isActive(),
+    flushActiveRecording,
+    onReadyToQuit: () => {
+      quitGuard?.allowImmediateQuit()
+      app.quit()
+    }
+  })
+
   mainWindow = createWindow()
   cancelUpdateCheck = scheduleLaunchUpdateCheck(mainWindow, () => updater.check())
   const calendar = attachCalendar({
@@ -143,6 +199,9 @@ app.whenReady().then(() => {
     userDataDir,
     onRecordingChange: () => {
       updater.syncRecording()
+    },
+    onPromptWindowCreated: (promptWindow) => {
+      attachSessionEndHandlers(promptWindow)
     }
   })
   calendarService = calendar.service
@@ -161,15 +220,14 @@ app.whenReady().then(() => {
   hooks.afterDelete = (id) => search.notifyDelete(id)
   stopSearch = () => search.stop()
 
-  const requestGracefulStop = (): void => {
-    if (controller.status().phase !== 'recording') return
-    void stopActiveRecording().catch((error: unknown) => {
+  controller.setSilenceStop(() => {
+    if (!controller.isActive()) return
+    void flushActiveRecording().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : 'Stop failed.'
       if (message === 'Not recording.') return
       console.warn(message)
     })
-  }
-  controller.setSilenceStop(requestGracefulStop)
+  })
   controller.setOnUnexpectedStop((event) => {
     showCalendarNotice('Recording stopped unexpectedly', event.message, () => {
       if (mainWindow && !mainWindow.isDestroyed()) showMeetrecWindow(mainWindow)
@@ -178,28 +236,13 @@ app.whenReady().then(() => {
       void runAfterSavedHook(hooks, event.id)
     }
   })
-  powerMonitor.on('suspend', requestGracefulStop)
-  powerMonitor.on('shutdown', requestGracefulStop)
 
-  quitGuard = createQuitGuard({
-    isRecordingActive: () => controller.isActive(),
-    stopRecording: async () => {
-      if (controller.status().phase === 'recording') {
-        await stopActiveRecording()
-      } else {
-        await controller.waitUntilSettled()
-      }
-    },
-    onCleanup: () => {
-      cancelUpdateCheck?.()
-      stopCalendar?.()
-      stopSearch?.()
-      stopMigration?.()
-    },
-    requestQuit: () => {
-      app.quit()
-    }
+  powerMonitor.on('suspend', () => {
+    void osLifecycle?.onSuspend()
   })
+  powerMonitor.on('shutdown', ((event?: { preventDefault?: () => void }) => {
+    void osLifecycle?.onShutdown(() => event?.preventDefault?.())
+  }) as () => void)
 
   settings.watchAutoRecord(() => {
     void calendar.service.refreshSchedule()

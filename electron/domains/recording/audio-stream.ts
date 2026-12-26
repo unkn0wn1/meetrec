@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs'
+import { createReadStream, type ReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
@@ -8,6 +8,10 @@ import { libraryAudioContentType, recordingLayout } from './layout'
 export interface ByteRange {
   start: number
   end: number
+}
+
+export interface LibraryAudioStreamDeps {
+  createStream?: (path: string, options?: { start?: number; end?: number }) => ReadStream
 }
 
 /**
@@ -53,7 +57,8 @@ export function parseByteRange(header: string, total: number): ByteRange | null 
  */
 export async function handleLibraryAudioRequest(
   recordingsDir: () => string,
-  request: Request
+  request: Request,
+  deps?: LibraryAudioStreamDeps
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', { status: 405 })
@@ -96,6 +101,7 @@ export async function handleLibraryAudioRequest(
   }
   const total = info.size
   const rangeHeader = request.headers.get('range')
+  const openStream = deps?.createStream ?? createReadStream
 
   if (rangeHeader !== null) {
     const range = parseByteRange(rangeHeader, total)
@@ -118,10 +124,8 @@ export async function handleLibraryAudioRequest(
     if (request.method === 'HEAD') {
       return new Response(null, { status: 206, headers })
     }
-    const body = Readable.toWeb(
-      createReadStream(filePath, { start: range.start, end: range.end })
-    ) as ReadableStream<Uint8Array>
-    return new Response(body, { status: 206, headers })
+    const stream = openStream(filePath, { start: range.start, end: range.end })
+    return new Response(toAbortableWebStream(stream, request.signal), { status: 206, headers })
   }
 
   const headers = {
@@ -132,6 +136,49 @@ export async function handleLibraryAudioRequest(
   if (request.method === 'HEAD' || total === 0) {
     return new Response(null, { status: 200, headers })
   }
-  const body = Readable.toWeb(createReadStream(filePath)) as ReadableStream<Uint8Array>
-  return new Response(body, { status: 200, headers })
+  const stream = openStream(filePath)
+  return new Response(toAbortableWebStream(stream, request.signal), { status: 200, headers })
+}
+
+function toAbortableWebStream(
+  readStream: ReadStream,
+  signal?: AbortSignal
+): ReadableStream<Uint8Array> {
+  const destroy = (): void => {
+    if (!readStream.destroyed) readStream.destroy()
+  }
+  const detachAbort = (): void => {
+    signal?.removeEventListener('abort', destroy)
+  }
+  if (signal?.aborted) {
+    destroy()
+  } else {
+    signal?.addEventListener('abort', destroy, { once: true })
+  }
+  readStream.once('close', detachAbort)
+
+  const webStream = Readable.toWeb(readStream) as ReadableStream<Uint8Array>
+  const reader = webStream.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          detachAbort()
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (error) {
+        detachAbort()
+        destroy()
+        controller.error(error)
+      }
+    },
+    async cancel(reason) {
+      detachAbort()
+      destroy()
+      await reader.cancel(reason).catch(() => undefined)
+    }
+  })
 }

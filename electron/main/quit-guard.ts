@@ -1,4 +1,5 @@
-export const DEFAULT_QUIT_STOP_TIMEOUT_MS = 10_000
+export const DEFAULT_QUIT_STOP_TIMEOUT_MS = 60_000
+export const QUIT_TIMEOUT_NOTICE = 'Still saving your recording — please wait before quitting'
 
 export async function runBoundedStop(
   stop: () => Promise<unknown>,
@@ -35,6 +36,8 @@ export interface QuitGuard {
    * Returns `false` when quit was prevented to flush an active recording, or `true` when quit can proceed.
    */
   onBeforeQuit(preventDefault: () => void): boolean
+  /** Mark quit ready after an OS shutdown/session-end handler already ran its bounded flush. */
+  allowImmediateQuit(): void
   isQuitting(): boolean
   markQuitting(): void
 }
@@ -44,36 +47,71 @@ export function createQuitGuard(deps: {
   stopRecording: () => Promise<unknown>
   onCleanup: () => void
   requestQuit: () => void
+  onTimeout?: (message: string) => void
   timeoutMs?: number
 }): QuitGuard {
   let quitting = false
   let finalizing = false
   let finalized = false
+  let timedOut = false
   let cleanedUp = false
+
+  const proceedQuit = (): boolean => {
+    quitting = true
+    finalized = true
+    if (!cleanedUp) {
+      cleanedUp = true
+      deps.onCleanup()
+    }
+    return true
+  }
 
   return {
     onBeforeQuit(preventDefault: () => void): boolean {
-      if (!finalized && deps.isRecordingActive()) {
+      if (finalized) return proceedQuit()
+
+      // Allow a second explicit Quit click after a save timeout so a hung encoder never traps the user.
+      if (timedOut) return proceedQuit()
+
+      if (deps.isRecordingActive() || finalizing) {
         preventDefault()
         if (!finalizing) {
           finalizing = true
-          void runBoundedStop(
-            deps.stopRecording,
-            deps.timeoutMs ?? DEFAULT_QUIT_STOP_TIMEOUT_MS
-          ).finally(() => {
-            finalized = true
+          const timeoutMs = deps.timeoutMs ?? DEFAULT_QUIT_STOP_TIMEOUT_MS
+          let stopPromise: Promise<unknown>
+          try {
+            stopPromise = Promise.resolve(deps.stopRecording())
+          } catch {
+            stopPromise = Promise.resolve()
+          }
+          const settled = stopPromise.then(
+            () => undefined,
+            () => undefined
+          )
+          const timer = setTimeout(() => {
+            if (finalized) return
+            timedOut = true
+            deps.onTimeout?.(QUIT_TIMEOUT_NOTICE)
+          }, timeoutMs)
+
+          void settled.finally(() => {
+            clearTimeout(timer)
             finalizing = false
-            deps.requestQuit()
+            timedOut = false
+            if (!finalized) {
+              finalized = true
+              deps.requestQuit()
+            }
           })
         }
         return false
       }
-      quitting = true
-      if (!cleanedUp) {
-        cleanedUp = true
-        deps.onCleanup()
-      }
-      return true
+      return proceedQuit()
+    },
+    allowImmediateQuit(): void {
+      finalized = true
+      finalizing = false
+      timedOut = false
     },
     isQuitting(): boolean {
       return quitting

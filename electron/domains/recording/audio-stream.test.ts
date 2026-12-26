@@ -1,7 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  createReadStream,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  type ReadStream
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handleLibraryAudioRequest, parseByteRange } from './audio-stream'
 import { recordingLayout } from './layout'
 
@@ -119,5 +126,30 @@ describe('meetrec:// streaming audio protocol', () => {
       const res = await handleLibraryAudioRequest(() => root, new Request(badUrl))
       expect(res.status, badUrl).toBe(404)
     }
+  })
+
+  it('destroys the underlying ReadStream when request.signal aborts', async () => {
+    const root = seedAudio('audio.mp3')
+    let created: ReadStream | null = null
+    let destroySpy: { mock: { calls: unknown[][] } } | null = null
+    const abortController = new AbortController()
+    const req = new Request(`meetrec://recording/${encodeURIComponent(ID)}/audio.mp3`, {
+      signal: abortController.signal
+    })
+
+    const res = await handleLibraryAudioRequest(() => root, req, {
+      createStream: (path, options) => {
+        const stream = createReadStream(path, options)
+        created = stream
+        destroySpy = vi.spyOn(stream, 'destroy')
+        return stream
+      }
+    })
+
+    expect(res.status).toBe(200)
+    expect(created).not.toBeNull()
+    abortController.abort()
+    expect(destroySpy).toHaveBeenCalled()
+    expect(created!.destroyed).toBe(true)
   })
 })
