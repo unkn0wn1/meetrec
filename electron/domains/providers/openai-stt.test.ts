@@ -166,7 +166,7 @@ describe('postOpenAiTranscription', () => {
     }
   })
 
-  it('uploads two pieces in order and reconciles speakers cleanly', async () => {
+  it('uploads two pieces in order and shifts the second chunk cleanly', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'meetrec-stt-oa-'))
     const first = join(dir, 'chunk-000.mp3')
     const second = join(dir, 'chunk-001.mp3')
@@ -210,7 +210,7 @@ describe('postOpenAiTranscription', () => {
       expect(phases).toEqual(['uploading', 'waiting', 'uploading', 'waiting'])
       expect(doc.segments.map((segment) => segment.speakerLabel)).toEqual([
         'Speaker 1',
-        'Speaker 1'
+        'Speaker 2'
       ])
       expect(doc.segments[1]).toMatchObject({ start: 1200, end: 1201, text: 'Again' })
       expect(doc.text).toBe('Hello Again')

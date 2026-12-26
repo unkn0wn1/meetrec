@@ -21,8 +21,8 @@ const EXACT_MATCH_MAX_CANONICALS = 12
 
 /**
  * Build a deterministic 1-to-1 mapping from chunk-local speaker keys to canonical speaker indices.
- * Uses overlap-window text/time alignment plus boundary continuation, then reuses unmatched prior
- * canonical speakers before allocating new canonical IDs.
+ * Reuses a prior canonical speaker only when bound by overlap-window text/time alignment or
+ * explicit boundary-continuation evidence; unmatched local speakers always allocate fresh IDs.
  */
 export function matchChunkSpeakers(input: {
   localKeys: string[]
@@ -51,19 +51,9 @@ export function matchChunkSpeakers(input: {
     }
   }
 
-  const usedCanonicals = new Set(assignment.values())
-  const availableCanonicals = candidateCanonicals.filter((index) => !usedCanonicals.has(index))
-  let reuseCursor = 0
-
   for (const localKey of localKeys) {
     if (assignment.has(localKey)) continue
-    const reused = availableCanonicals[reuseCursor]
-    if (reused !== undefined) {
-      assignment.set(localKey, reused)
-      reuseCursor += 1
-    } else {
-      assignment.set(localKey, input.allocateNew())
-    }
+    assignment.set(localKey, input.allocateNew())
   }
 
   return assignment
