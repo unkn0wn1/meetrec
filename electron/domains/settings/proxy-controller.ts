@@ -41,6 +41,7 @@ export interface ProxyControllerDeps {
 
 export class ProxySettingsController {
   private readonly refreshCoordinator = new ProxyRefreshCoordinator()
+  private persistChain: Promise<void> = Promise.resolve()
   private latestConnectAttempt = 0
   private cancelledAttempt = 0
   private connectCancel: (() => void) | null = null
@@ -51,6 +52,15 @@ export class ProxySettingsController {
 
   private isAttemptActive(attemptId: number): boolean {
     return attemptId === this.latestConnectAttempt && attemptId > this.cancelledAttempt
+  }
+
+  private serializePersist<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.persistChain.then(work, work)
+    this.persistChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
   }
 
   httpOptions(): ProxyHttpOptions {
@@ -156,40 +166,43 @@ export class ProxySettingsController {
       })
       if (!this.isAttemptActive(attemptId)) return
 
-      await this.deps.secrets.writeProxyOAuth(tokens)
-      if (!this.isAttemptActive(attemptId)) {
-        if (this.latestConnectAttempt === attemptId) {
-          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
-        }
-        return
-      }
+      await this.serializePersist(async () => {
+        if (!this.isAttemptActive(attemptId)) return
 
-      const latest = await input.loadSettings()
-      if (!this.isAttemptActive(attemptId)) {
-        if (this.latestConnectAttempt === attemptId) {
-          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+        await this.deps.secrets.writeProxyOAuth(tokens)
+        if (!this.isAttemptActive(attemptId)) {
+          if (this.latestConnectAttempt === attemptId) {
+            await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+          }
+          return
         }
-        return
-      }
-      const previousVoice = latest.voiceProviderId
-      const previousAi = latest.aiProviderId
-      const fetchedAt = new Date(this.deps.now()).toISOString()
-      let updated: AppSettings = {
-        ...latest,
-        proxy: {
-          baseUrl,
-          orgName: discovery.orgName,
-          logoUrl: discovery.logoUrl,
-          discovery,
-          capabilities: discovery.capabilities
+
+        const latest = await input.loadSettings()
+        if (!this.isAttemptActive(attemptId)) {
+          if (this.latestConnectAttempt === attemptId) {
+            await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+          }
+          return
         }
-      }
-      updated = applyRoleList(updated, 'org-proxy', 'voice', discovery.models.voice, fetchedAt)
-      updated = applyRoleList(updated, 'org-proxy', 'ai', discovery.models.ai, fetchedAt)
-      updated = { ...updated, voiceProviderId: 'org-proxy', aiProviderId: 'org-proxy' }
-      await input.saveSettings(updated)
-      if (!this.isAttemptActive(attemptId)) {
-        if (this.latestConnectAttempt === attemptId) {
+        const previousVoice = latest.voiceProviderId
+        const previousAi = latest.aiProviderId
+        const fetchedAt = new Date(this.deps.now()).toISOString()
+        let updated: AppSettings = {
+          ...latest,
+          proxy: {
+            baseUrl,
+            orgName: discovery.orgName,
+            logoUrl: discovery.logoUrl,
+            discovery,
+            capabilities: discovery.capabilities
+          }
+        }
+        updated = applyRoleList(updated, 'org-proxy', 'voice', discovery.models.voice, fetchedAt)
+        updated = applyRoleList(updated, 'org-proxy', 'ai', discovery.models.ai, fetchedAt)
+        updated = { ...updated, voiceProviderId: 'org-proxy', aiProviderId: 'org-proxy' }
+        await input.saveSettings(updated)
+
+        if (!this.isAttemptActive(attemptId) && this.latestConnectAttempt === attemptId) {
           await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
           const current = await input.loadSettings().catch(() => null)
           if (current && this.latestConnectAttempt === attemptId) {
@@ -202,8 +215,7 @@ export class ProxySettingsController {
               .catch(() => undefined)
           }
         }
-        return
-      }
+      })
     } catch (err) {
       if (this.isAttemptActive(attemptId)) {
         const message = err instanceof Error ? err.message : 'Organization sign-in failed.'
@@ -246,32 +258,35 @@ export class ProxySettingsController {
         httpOptions: this.httpOptions()
       }).catch(() => undefined)
     }
-    await this.deps.secrets.clearProxyOAuth()
+    return this.serializePersist(async () => {
+      await this.deps.secrets.clearProxyOAuth()
 
-    if (input.managed?.lockProvider) return null
-    const usesOrgVoice = input.settings.voiceProviderId === 'org-proxy'
-    const usesOrgAi = input.settings.aiProviderId === 'org-proxy'
-    if (!usesOrgVoice && !usesOrgAi) return null
+      if (input.managed?.lockProvider) return null
+      const usesOrgVoice = input.settings.voiceProviderId === 'org-proxy'
+      const usesOrgAi = input.settings.aiProviderId === 'org-proxy'
+      if (!usesOrgVoice && !usesOrgAi) return null
 
-    const bag = await this.deps.secrets.readBag()
-    const secretsView = {
-      xaiApiKey: bag.xaiApiKey,
-      openaiApiKey: bag.openaiApiKey,
-      xaiOAuth: Boolean(bag.xaiOAuth),
-      proxyOAuth: false
-    }
-    const env = this.deps.env()
-    const fallback =
-      PROVIDER_IDS.find((id) => id !== 'org-proxy' && isProviderConfigured(id, secretsView, env)) ??
-      null
-    if (!fallback) return null
+      const bag = await this.deps.secrets.readBag()
+      const secretsView = {
+        xaiApiKey: bag.xaiApiKey,
+        openaiApiKey: bag.openaiApiKey,
+        xaiOAuth: Boolean(bag.xaiOAuth),
+        proxyOAuth: false
+      }
+      const env = this.deps.env()
+      const fallback =
+        PROVIDER_IDS.find(
+          (id) => id !== 'org-proxy' && isProviderConfigured(id, secretsView, env)
+        ) ?? null
+      if (!fallback) return null
 
-    await input.saveSettings({
-      ...input.settings,
-      voiceProviderId: usesOrgVoice ? fallback : input.settings.voiceProviderId,
-      aiProviderId: usesOrgAi ? fallback : input.settings.aiProviderId
+      await input.saveSettings({
+        ...input.settings,
+        voiceProviderId: usesOrgVoice ? fallback : input.settings.voiceProviderId,
+        aiProviderId: usesOrgAi ? fallback : input.settings.aiProviderId
+      })
+      return fallback
     })
-    return fallback
   }
 
   async readAccessToken(settings: AppSettings): Promise<string | null> {

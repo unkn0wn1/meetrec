@@ -1,9 +1,10 @@
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import {
-  audioProbeStopEpoch,
   listCaptureDevices,
-  startAudioProbe,
+  reserveAudioProbeStart,
+  startReservedAudioProbe,
   stopAudioProbe,
+  type AudioProbeController,
   type AudioProbeOptions
 } from '../capture'
 import { parseLibraryDeleteOptions } from '../domains/recording/delete-options'
@@ -42,8 +43,7 @@ export interface RecoveryNoticePort {
 export interface CaptureProbePort {
   onLevels?: (levels: RecordingLevels) => void
   readSavedDevices?: () => Promise<CaptureDeviceSelection>
-  getStopEpoch?: () => number
-  startProbe?: (options: AudioProbeOptions) => Promise<void>
+  probeController?: Pick<AudioProbeController, 'reserveStart' | 'startReserved'>
 }
 
 export async function startAudioProbeWithSavedDevices(input: {
@@ -51,18 +51,21 @@ export async function startAudioProbeWithSavedDevices(input: {
   isRecordingActive: () => boolean
   readSavedDevices?: () => Promise<CaptureDeviceSelection>
   onLevels?: (levels: RecordingLevels) => void
-  getStopEpoch?: () => number
-  startProbe?: (options: AudioProbeOptions) => Promise<void>
+  probeController?: Pick<AudioProbeController, 'reserveStart' | 'startReserved'>
 }): Promise<boolean> {
   if (input.isRecordingActive()) return false
-  const getStopEpoch = input.getStopEpoch ?? audioProbeStopEpoch
-  const startProbe = input.startProbe ?? startAudioProbe
-  const stopEpochBeforeRead = getStopEpoch()
+  const reserve = input.probeController
+    ? () => input.probeController!.reserveStart()
+    : reserveAudioProbeStart
+  const startReserved = input.probeController
+    ? (seq: number, opts: AudioProbeOptions) => input.probeController!.startReserved(seq, opts)
+    : startReservedAudioProbe
+  const mySeq = reserve()
   const saved = (await input.readSavedDevices?.()) ?? { micId: null, renderId: null }
-  if (input.isRecordingActive() || getStopEpoch() !== stopEpochBeforeRead) return false
+  if (input.isRecordingActive()) return false
   const selection = sanitizeCaptureDeviceSelection(input.rawSelection) ?? saved
   let lastEmit = 0
-  await startProbe({
+  return startReserved(mySeq, {
     micId: selection.micId,
     renderId: selection.renderId,
     isRecordingActive: input.isRecordingActive,
@@ -74,7 +77,6 @@ export async function startAudioProbeWithSavedDevices(input: {
       input.onLevels?.(levels)
     }
   })
-  return true
 }
 
 export function registerAppIpc(
@@ -95,8 +97,7 @@ export function registerAppIpc(
       isRecordingActive: () => controller.isActive(),
       readSavedDevices: probePort.readSavedDevices,
       onLevels: probePort.onLevels,
-      getStopEpoch: probePort.getStopEpoch,
-      startProbe: probePort.startProbe
+      probeController: probePort.probeController
     })
   })
   ipcMain.handle(IPC.recordingStopProbe, async () => {

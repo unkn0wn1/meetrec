@@ -11,20 +11,17 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-describe('startAudioProbeWithSavedDevices race safety', () => {
-  it('aborts without starting the probe if stopAudioProbe runs while readSavedDevices is in flight', async () => {
+describe('startAudioProbeWithSavedDevices opSeq race safety', () => {
+  it('aborts without starting the probe if stop() runs while readSavedDevices is in flight', async () => {
     const savedDevicesGate = deferred<CaptureDeviceSelection>()
-    const probeController = createAudioProbeController({
-      startPlatformProbe: vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
-    })
-    const startProbeSpy = vi.fn(async () => undefined)
+    const spawnSpy = vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
+    const probeController = createAudioProbeController({ startPlatformProbe: spawnSpy })
 
     const startCall = startAudioProbeWithSavedDevices({
       rawSelection: undefined,
       isRecordingActive: () => false,
       readSavedDevices: () => savedDevicesGate.promise,
-      getStopEpoch: () => probeController.stopEpoch(),
-      startProbe: startProbeSpy
+      probeController
     })
 
     // Hide-to-tray or recording:stopProbe fires while readSavedDevices() is pending.
@@ -34,24 +31,21 @@ describe('startAudioProbeWithSavedDevices race safety', () => {
     const started = await startCall
 
     expect(started).toBe(false)
-    expect(startProbeSpy).not.toHaveBeenCalled()
+    expect(spawnSpy).not.toHaveBeenCalled()
     expect(probeController.isRunning()).toBe(false)
   })
 
   it('aborts without starting the probe if recording starts while readSavedDevices is in flight', async () => {
     const savedDevicesGate = deferred<CaptureDeviceSelection>()
-    const probeController = createAudioProbeController({
-      startPlatformProbe: vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
-    })
-    const startProbeSpy = vi.fn(async () => undefined)
+    const spawnSpy = vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
+    const probeController = createAudioProbeController({ startPlatformProbe: spawnSpy })
     let active = false
 
     const startCall = startAudioProbeWithSavedDevices({
       rawSelection: { micId: 'mic-2', renderId: null },
       isRecordingActive: () => active,
       readSavedDevices: () => savedDevicesGate.promise,
-      getStopEpoch: () => probeController.stopEpoch(),
-      startProbe: startProbeSpy
+      probeController
     })
 
     active = true
@@ -59,69 +53,75 @@ describe('startAudioProbeWithSavedDevices race safety', () => {
     savedDevicesGate.resolve({ micId: null, renderId: null })
 
     expect(await startCall).toBe(false)
-    expect(startProbeSpy).not.toHaveBeenCalled()
+    expect(spawnSpy).not.toHaveBeenCalled()
   })
 
-  it('does not abort a newer start when an overlapping start runs during readSavedDevices', async () => {
+  it('keeps device B running when Start 1 (device A) resolves readSavedDevices AFTER Start 2 (device B) finishes', async () => {
     const firstReadGate = deferred<CaptureDeviceSelection>()
     const secondReadGate = deferred<CaptureDeviceSelection>()
-    const probeController = createAudioProbeController({
-      startPlatformProbe: vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
+    let activeDevice: string | null = null
+    const stopA = vi.fn(async () => {
+      if (activeDevice === 'device-A') activeDevice = null
     })
-    const startedMics: (string | null)[] = []
-    const startProbeSpy = vi.fn(async (options) => {
-      startedMics.push(options.micId ?? null)
-      await probeController.start(options, 'linux')
+    const stopB = vi.fn(async () => {
+      if (activeDevice === 'device-B') activeDevice = null
     })
+    const spawnSpy = vi.fn(async (options) => {
+      activeDevice = options.micId ?? null
+      return { stop: options.micId === 'device-A' ? stopA : stopB }
+    })
+    const probeController = createAudioProbeController({ startPlatformProbe: spawnSpy })
 
-    const epochBefore = probeController.stopEpoch()
-    const firstCall = startAudioProbeWithSavedDevices({
-      rawSelection: { micId: 'mic-old', renderId: null },
+    // Start 1 reserves opSeq=1 for device A and pauses inside readSavedDevices().
+    const start1 = startAudioProbeWithSavedDevices({
+      rawSelection: { micId: 'device-A', renderId: null },
       isRecordingActive: () => false,
       readSavedDevices: () => firstReadGate.promise,
-      getStopEpoch: () => probeController.stopEpoch(),
-      startProbe: startProbeSpy
+      probeController
     })
-    const secondCall = startAudioProbeWithSavedDevices({
-      rawSelection: { micId: 'mic-new', renderId: null },
+
+    // Start 2 reserves opSeq=2 for device B and finishes completely.
+    const start2 = startAudioProbeWithSavedDevices({
+      rawSelection: { micId: 'device-B', renderId: null },
       isRecordingActive: () => false,
       readSavedDevices: () => secondReadGate.promise,
-      getStopEpoch: () => probeController.stopEpoch(),
-      startProbe: startProbeSpy
+      probeController
     })
-
-    // First start completes before second read finishes -> must NOT increment stopEpoch.
-    firstReadGate.resolve({ micId: null, renderId: null })
-    expect(await firstCall).toBe(true)
-    expect(probeController.stopEpoch()).toBe(epochBefore)
-
-    // Second start now resolves and proceeds cleanly with the newer device.
     secondReadGate.resolve({ micId: null, renderId: null })
-    expect(await secondCall).toBe(true)
-    expect(startedMics).toEqual(['mic-old', 'mic-new'])
+    expect(await start2).toBe(true)
+    expect(activeDevice).toBe('device-B')
+
+    // Start 1's readSavedDevices() finally resolves late -> must abort without stopping device B.
+    firstReadGate.resolve({ micId: null, renderId: null })
+    expect(await start1).toBe(false)
+    expect(activeDevice).toBe('device-B')
+    expect(stopB).not.toHaveBeenCalled()
+    expect(spawnSpy).toHaveBeenCalledTimes(1)
+    expect(spawnSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ micId: 'device-B' }),
+      expect.any(String)
+    )
     expect(probeController.isRunning()).toBe(true)
+
     await probeController.stop()
+    expect(stopB).toHaveBeenCalledTimes(1)
   })
 
-  it('starts the probe normally when no stop or recording raced readSavedDevices', async () => {
-    const probeController = createAudioProbeController({
-      startPlatformProbe: vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
-    })
-    const startProbeSpy = vi.fn(async (options) => {
-      await probeController.start(options, 'linux')
-    })
+  it('starts the probe normally when no stop or newer start raced readSavedDevices', async () => {
+    const spawnSpy = vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
+    const probeController = createAudioProbeController({ startPlatformProbe: spawnSpy })
 
     const started = await startAudioProbeWithSavedDevices({
       rawSelection: undefined,
       isRecordingActive: () => false,
       readSavedDevices: async () => ({ micId: 'mic-saved', renderId: 'render-saved' }),
-      getStopEpoch: () => probeController.stopEpoch(),
-      startProbe: startProbeSpy
+      probeController
     })
 
     expect(started).toBe(true)
-    expect(startProbeSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ micId: 'mic-saved', renderId: 'render-saved' })
+    expect(spawnSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ micId: 'mic-saved', renderId: 'render-saved' }),
+      expect.any(String)
     )
     expect(probeController.isRunning()).toBe(true)
     await probeController.stop()

@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,18 +13,11 @@ import {
 } from './settings-file'
 import { SettingsService } from './settings-service'
 
-const servers: Server[] = []
+const ORG_A = 'https://org-a.example.com'
+const ORG_B = 'https://org-b.example.com'
 const dirs: string[] = []
 
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (srv) =>
-        new Promise<void>((resolve) => {
-          srv.close(() => resolve())
-        })
-    )
-  )
+afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -43,123 +35,93 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function startMockProxy(): Promise<{ baseUrl: string }> {
-  let baseUrl = ''
-  let tokenSeq = 0
-  let pendingCode: { code: string; challenge: string; redirectUri: string } | null = null
-
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', baseUrl || 'http://127.0.0.1')
-    const body = await readBody(req)
-
-    if (req.method === 'GET' && url.pathname === '/.well-known/meetrec-proxy.json') {
-      res.statusCode = 200
-      res.setHeader('content-type', 'application/json')
-      res.end(
-        JSON.stringify({
-          version: 1,
-          orgName: 'Animal Aid Unlimited',
-          logoUrl: null,
-          authMethod: 'pkce',
-          authorizationEndpoint: `${baseUrl}/oauth/authorize`,
-          tokenEndpoint: `${baseUrl}/oauth/token`,
-          revokeEndpoint: `${baseUrl}/oauth/revoke`,
-          apiBaseUrl: baseUrl,
-          models: { voice: ['gpt-4o-transcribe-diarize'], ai: ['gpt-4.1-mini'] },
-          capabilities: { diarize: true, maxUploadBytes: 10_485_760, maxChunkSeconds: 600 }
-        })
-      )
-      return
-    }
-    if (req.method === 'GET' && url.pathname === '/oauth/authorize') {
-      const redirectUri = url.searchParams.get('redirect_uri') ?? ''
-      const challenge = url.searchParams.get('code_challenge') ?? ''
-      const state = url.searchParams.get('state') ?? ''
-      pendingCode = { code: 'pkce-code-1', challenge, redirectUri }
-      res.statusCode = 302
-      res.setHeader('Location', `${redirectUri}?code=pkce-code-1&state=${state}`)
-      res.end()
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/oauth/token') {
-      const params = new URLSearchParams(body)
-      const verifier = params.get('code_verifier') ?? ''
-      const expectedChallenge = createHash('sha256').update(verifier).digest('base64url')
-      if (!pendingCode || expectedChallenge !== pendingCode.challenge) {
-        res.statusCode = 400
-        res.end(JSON.stringify({ error: 'invalid_grant' }))
-        return
-      }
-      pendingCode = null
-      tokenSeq += 1
-      res.statusCode = 200
-      res.setHeader('content-type', 'application/json')
-      res.end(
-        JSON.stringify({
-          access_token: `jwt-access-${tokenSeq}`,
-          token_type: 'Bearer',
-          expires_in: 1800,
-          refresh_token: `mr_rt_${tokenSeq}`,
-          user: { email: 'priya@animalaidunlimited.org', name: 'Priya' }
-        })
-      )
-      return
-    }
-    if (req.method === 'POST' && url.pathname === '/oauth/revoke') {
-      res.statusCode = 200
-      res.end(JSON.stringify({ ok: true }))
-      return
-    }
-    if (req.method === 'GET' && url.pathname === '/v1/models') {
-      res.statusCode = 200
-      res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify({ object: 'list', data: [] }))
-      return
-    }
-    res.statusCode = 404
-    res.end()
-  })
-
-  servers.push(server)
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-  const addr = server.address()
-  if (!addr || typeof addr === 'string') throw new Error('Could not bind mock proxy')
-  baseUrl = `http://127.0.0.1:${addr.port}`
-  return { baseUrl }
-}
-
-async function followAuthorize(authUrl: string): Promise<void> {
-  const first = await fetch(authUrl, { redirect: 'manual' })
-  const callbackUrl = first.headers.get('location')
-  if (!callbackUrl) throw new Error('Missing redirect')
-  await fetch(callbackUrl)
-}
-
 function tempDir(): string {
   const root = mkdtempSync(join(tmpdir(), 'meetrec-proxy-ctrl-'))
   dirs.push(root)
   return root
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    req.on('error', reject)
-  })
+function createVirtualProxyHarness() {
+  const pendingByOrigin = new Map<string, { code: string; challenge: string }>()
+  let seq = 0
+
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+    if (url.origin === 'https://api.openai.com') {
+      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+    }
+    const origin = url.origin
+    const orgTag = origin === ORG_A ? 'org-a' : 'org-b'
+    if (url.pathname === '/.well-known/meetrec-proxy.json') {
+      return new Response(
+        JSON.stringify({
+          version: 1,
+          orgName: origin === ORG_A ? 'Org A' : 'Org B',
+          logoUrl: null,
+          authMethod: 'pkce',
+          authorizationEndpoint: `${origin}/oauth/authorize`,
+          tokenEndpoint: `${origin}/oauth/token`,
+          revokeEndpoint: `${origin}/oauth/revoke`,
+          apiBaseUrl: origin,
+          models: { voice: ['gpt-4o-transcribe-diarize'], ai: ['gpt-4.1-mini'] },
+          capabilities: { diarize: true, maxUploadBytes: 10_485_760, maxChunkSeconds: 600 }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }
+    if (url.pathname === '/oauth/token') {
+      const params = new URLSearchParams(String(init?.body ?? ''))
+      const verifier = params.get('code_verifier') ?? ''
+      const expected = createHash('sha256').update(verifier).digest('base64url')
+      const pending = pendingByOrigin.get(origin)
+      if (!pending || pending.challenge !== expected) {
+        return new Response('{"error":"invalid_grant"}', { status: 400 })
+      }
+      seq += 1
+      return new Response(
+        JSON.stringify({
+          access_token: `jwt-${orgTag}-${seq}`,
+          token_type: 'Bearer',
+          expires_in: 1800,
+          refresh_token: `rt-${orgTag}-${seq}`,
+          user: { email: `staff@${orgTag}.example.com`, name: orgTag }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }
+    if (url.pathname === '/oauth/revoke') {
+      return new Response('{"ok":true}', { status: 200 })
+    }
+    if (url.pathname === '/v1/models') {
+      return new Response(JSON.stringify({ object: 'list', data: [] }), { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  const openExternal = async (authUrl: string): Promise<void> => {
+    const parsed = new URL(authUrl)
+    const code = `code-${parsed.origin}`
+    pendingByOrigin.set(parsed.origin, {
+      code,
+      challenge: parsed.searchParams.get('code_challenge') ?? ''
+    })
+    const redirectUri = parsed.searchParams.get('redirect_uri')!
+    const state = parsed.searchParams.get('state')!
+    await fetch(`${redirectUri}?code=${encodeURIComponent(code)}&state=${state}`)
+  }
+
+  return { fetchImpl, openExternal }
 }
 
-describe('ProxySettingsController cancel race & sign-out fallback', () => {
+describe('ProxySettingsController serialized persist, cancel race & sign-out fallback', () => {
   it('clears tokens and leaves defaults untouched if cancelConnect fires while writeProxyOAuth is in flight', async () => {
-    const proxy = await startMockProxy()
+    const { fetchImpl, openExternal } = createVirtualProxyHarness()
     const dir = tempDir()
-    const devEnv = { MEETREC_ALLOW_INSECURE_LOCAL_PROXY: '1' }
-    await writeAppSettings(
-      dir,
-      { ...defaultAppSettings(), voiceProviderId: 'openai', aiProviderId: 'openai' },
-      { isPackaged: false, env: devEnv }
-    )
+    await writeAppSettings(dir, {
+      ...defaultAppSettings(),
+      voiceProviderId: 'openai',
+      aiProviderId: 'openai'
+    })
 
     const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
     const writeEntered = deferred<void>()
@@ -174,16 +136,16 @@ describe('ProxySettingsController cancel race & sign-out fallback', () => {
     const service = new SettingsService({
       secrets,
       userDataDir: () => dir,
-      env: devEnv,
-      isPackaged: false,
+      env: {},
+      isPackaged: true,
       now: () => 1_700_000_000_000,
-      openProxyExternal: followAuthorize
+      fetchImpl,
+      openProxyExternal: openExternal
     })
 
-    const connectCall = service.connectProxy(proxy.baseUrl)
+    const connectCall = service.connectProxy(ORG_A)
     await writeEntered.promise
 
-    // User cancels while writeProxyOAuth is still writing secrets.bin.
     const afterCancel = await service.cancelProxyConnect()
     writeRelease.resolve()
     const connectResult = await connectCall
@@ -193,22 +155,22 @@ describe('ProxySettingsController cancel race & sign-out fallback', () => {
     expect(connectResult.cards.find((c) => c.id === 'org-proxy')?.configured).toBe(false)
     expect(connectResult.voiceProviderId).toBe('openai')
     expect(connectResult.aiProviderId).toBe('openai')
-    const saved = await readAppSettings(dir, { isPackaged: false, env: devEnv })
+    const saved = await readAppSettings(dir)
     expect(saved.settings.voiceProviderId).toBe('openai')
     expect(saved.settings.aiProviderId).toBe('openai')
   })
 
   it('clears tokens and reverts defaults if cancelConnect fires while saveSettings is in flight', async () => {
-    const proxy = await startMockProxy()
+    const { fetchImpl, openExternal } = createVirtualProxyHarness()
     const dir = tempDir()
-    const devEnv = { MEETREC_ALLOW_INSECURE_LOCAL_PROXY: '1' }
     const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
     const controller = new ProxySettingsController({
       secrets,
-      env: () => devEnv,
+      env: () => ({}),
       now: () => 1_700_000_000_000,
-      isPackaged: () => false,
-      openExternal: followAuthorize
+      isPackaged: () => true,
+      fetchImpl,
+      openExternal
     })
 
     let persisted: AppSettings = {
@@ -221,7 +183,7 @@ describe('ProxySettingsController cancel race & sign-out fallback', () => {
     let saveCount = 0
 
     const connectCall = controller.connect({
-      proxyUrl: proxy.baseUrl,
+      proxyUrl: ORG_A,
       managed: null,
       loadSettings: async () => persisted,
       saveSettings: async (next) => {
@@ -244,93 +206,99 @@ describe('ProxySettingsController cancel race & sign-out fallback', () => {
     expect(persisted.aiProviderId).toBe('openai')
   })
 
-  it('skips cancel rollback when a newer connectProxy has already started and succeeded', async () => {
-    const proxy = await startMockProxy()
-    const dir = tempDir()
-    const devEnv = { MEETREC_ALLOW_INSECURE_LOCAL_PROXY: '1' }
-    const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
-    const controller = new ProxySettingsController({
-      secrets,
-      env: () => devEnv,
-      now: () => 1_700_000_000_000,
-      isPackaged: () => false,
-      openExternal: followAuthorize
-    })
+  it.each(['writeProxyOAuth', 'saveSettings'] as const)(
+    'serializes commits so cancelling org-a during %s and connecting org-b always ends with org-b tokens and baseUrl',
+    async (pausePoint) => {
+      const { fetchImpl, openExternal } = createVirtualProxyHarness()
+      const dir = tempDir()
+      const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
+      const controller = new ProxySettingsController({
+        secrets,
+        env: () => ({}),
+        now: () => 1_700_000_000_000,
+        isPackaged: () => true,
+        fetchImpl,
+        openExternal
+      })
 
-    let persisted: AppSettings = {
-      ...defaultAppSettings(),
-      voiceProviderId: 'openai',
-      aiProviderId: 'openai'
-    }
-    const firstSaveEntered = deferred<void>()
-    const firstSaveRelease = deferred<void>()
-    let saveCalls = 0
+      let persisted: AppSettings = {
+        ...defaultAppSettings(),
+        voiceProviderId: 'openai',
+        aiProviderId: 'openai'
+      }
+      const pauseEntered = deferred<void>()
+      const pauseRelease = deferred<void>()
+      let pausedOnce = false
 
-    const firstAttempt = controller.connect({
-      proxyUrl: proxy.baseUrl,
-      managed: null,
-      loadSettings: async () => persisted,
-      saveSettings: async (next) => {
-        saveCalls += 1
-        if (saveCalls === 1) {
-          firstSaveEntered.resolve()
-          await firstSaveRelease.promise
+      if (pausePoint === 'writeProxyOAuth') {
+        const origWrite = secrets.writeProxyOAuth.bind(secrets)
+        secrets.writeProxyOAuth = async (tokens) => {
+          if (!pausedOnce) {
+            pausedOnce = true
+            pauseEntered.resolve()
+            await pauseRelease.promise
+          }
+          return origWrite(tokens)
+        }
+      }
+
+      const saveSettings = async (next: AppSettings): Promise<void> => {
+        if (pausePoint === 'saveSettings' && !pausedOnce) {
+          pausedOnce = true
+          pauseEntered.resolve()
+          await pauseRelease.promise
         }
         persisted = next
       }
-    })
 
-    await firstSaveEntered.promise
-    // Cancel attempt #1 while its saveSettings is paused, then immediately start attempt #2.
-    controller.cancelConnect()
+      const attemptA = controller.connect({
+        proxyUrl: ORG_A,
+        managed: null,
+        loadSettings: async () => persisted,
+        saveSettings
+      })
+      await pauseEntered.promise
 
-    await controller.connect({
-      proxyUrl: proxy.baseUrl,
-      managed: null,
-      loadSettings: async () => persisted,
-      saveSettings: async (next) => {
-        persisted = next
-      }
-    })
+      // Cancel org-a while it holds the persist lock, then launch org-b.
+      controller.cancelConnect()
+      const attemptB = controller.connect({
+        proxyUrl: ORG_B,
+        managed: null,
+        loadSettings: async () => persisted,
+        saveSettings
+      })
 
-    const secondTokens = await secrets.readProxyOAuth()
-    expect(secondTokens?.accessToken).toBe('jwt-access-2')
-    expect(persisted.voiceProviderId).toBe('org-proxy')
-    expect(persisted.aiProviderId).toBe('org-proxy')
+      // Release org-a; org-b runs right after it on the serialized persist queue.
+      pauseRelease.resolve()
+      await Promise.all([attemptA, attemptB])
 
-    // Now let cancelled attempt #1 finish -> must NOT erase attempt #2's tokens or defaults.
-    firstSaveRelease.resolve()
-    await firstAttempt
-
-    expect((await secrets.readProxyOAuth())?.accessToken).toBe('jwt-access-2')
-    expect(persisted.voiceProviderId).toBe('org-proxy')
-    expect(persisted.aiProviderId).toBe('org-proxy')
-  })
+      const finalTokens = await secrets.readProxyOAuth()
+      expect(finalTokens?.accessToken).toMatch(/^jwt-org-b-/)
+      expect(finalTokens?.refreshToken).toMatch(/^rt-org-b-/)
+      expect(finalTokens?.accountEmail).toBe('staff@org-b.example.com')
+      expect(persisted.proxy?.baseUrl).toBe(ORG_B)
+      expect(persisted.voiceProviderId).toBe('org-proxy')
+      expect(persisted.aiProviderId).toBe('org-proxy')
+    }
+  )
 
   it('falls back voice/AI defaults to an already-configured non-org provider on signOutProxy (unless lockProvider)', async () => {
-    const proxy = await startMockProxy()
+    const { fetchImpl, openExternal } = createVirtualProxyHarness()
     const dir = tempDir()
-    const devEnv = { MEETREC_ALLOW_INSECURE_LOCAL_PROXY: '1' }
     const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
     await secrets.writeOpenAiApiKey('oa-existing-key')
 
     const service = new SettingsService({
       secrets,
       userDataDir: () => dir,
-      env: devEnv,
-      isPackaged: false,
+      env: {},
+      isPackaged: true,
       now: () => 1_700_000_000_000,
-      openProxyExternal: followAuthorize,
-      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
-        if (url.startsWith('https://api.openai.com/')) {
-          return new Response(JSON.stringify({ data: [] }), { status: 200 })
-        }
-        return fetch(input, init)
-      }) as typeof fetch
+      fetchImpl,
+      openProxyExternal: openExternal
     })
 
-    const signedIn = await service.connectProxy(proxy.baseUrl)
+    const signedIn = await service.connectProxy(ORG_A)
     expect(signedIn.voiceProviderId).toBe('org-proxy')
     expect(signedIn.aiProviderId).toBe('org-proxy')
 
@@ -341,26 +309,22 @@ describe('ProxySettingsController cancel race & sign-out fallback', () => {
     expect(signedOut.canTranscribe).toBe(true)
     expect(signedOut.canSummarize).toBe(true)
 
-    // When managed.json has lockProvider: true, defaults stay on org-proxy even if OpenAI is configured.
     const managedPath = join(dir, 'managed.json')
     writeFileSync(
       managedPath,
-      JSON.stringify({
-        proxyUrl: proxy.baseUrl,
-        orgName: 'Animal Aid Unlimited',
-        lockProvider: true
-      }),
+      JSON.stringify({ proxyUrl: ORG_A, orgName: 'Org A', lockProvider: true }),
       'utf8'
     )
     const lockedService = new SettingsService({
       secrets,
       userDataDir: () => dir,
-      env: { ...devEnv, MEETREC_MANAGED_CONFIG_PATH: managedPath },
-      isPackaged: false,
+      env: { MEETREC_MANAGED_CONFIG_PATH: managedPath },
+      isPackaged: true,
       now: () => 1_700_000_000_000,
-      openProxyExternal: followAuthorize
+      fetchImpl,
+      openProxyExternal: openExternal
     })
-    await lockedService.connectProxy(proxy.baseUrl)
+    await lockedService.connectProxy(ORG_A)
     const lockedOut = await lockedService.signOutProxy()
     expect(lockedOut.voiceProviderId).toBe('org-proxy')
     expect(lockedOut.aiProviderId).toBe('org-proxy')
