@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ProxyServerInstance } from '../server.js'
 import {
+  TEST_GEMINI_KEY,
   TEST_OIDC_SECRET,
   TEST_OPENAI_KEY,
   TEST_SIGNING_SECRET,
   TEST_XAI_KEY,
+  completeOAuthLogin,
   startTestProxy
 } from './test-helpers.js'
 
@@ -86,5 +88,48 @@ describe('healthz and discovery', () => {
       ai: ['grok-4.5']
     })
     expect(body.capabilities.diarize).toBe(true)
+  })
+
+  it('exposes Gemini models, diarize=true, /v1/models, and zero secrets when Gemini is configured', async () => {
+    const started = await startTestProxy({
+      configOverrides: {
+        MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER: 'gemini',
+        MEETREC_PROXY_UPSTREAM_AI_PROVIDER: 'gemini',
+        MEETREC_PROXY_GEMINI_VOICE_MODELS: 'gemini-transcribe-1'
+      }
+    })
+    active = started.instance
+
+    const healthRaw = await (await fetch(`${started.baseUrl}/healthz`)).text()
+    expect(healthRaw).not.toContain(TEST_GEMINI_KEY)
+
+    const discRes = await fetch(`${started.baseUrl}/.well-known/meetrec-proxy.json`)
+    expect(discRes.status).toBe(200)
+    const discRaw = await discRes.text()
+    expect(discRaw).not.toContain(TEST_GEMINI_KEY)
+    const discBody = JSON.parse(discRaw) as {
+      models: { voice: string[]; ai: string[] }
+      capabilities: { diarize: boolean }
+    }
+    expect(discBody.models).toEqual({
+      voice: ['gemini-4-neon', 'gemini-transcribe-1'],
+      ai: ['gemini-4-neon']
+    })
+    expect(discBody.capabilities.diarize).toBe(true)
+
+    const login = await completeOAuthLogin({ baseUrl: started.baseUrl, idp: started.idp })
+    const modelsRes = await fetch(`${started.baseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${login.accessToken}` }
+    })
+    expect(modelsRes.status).toBe(200)
+    const modelsBody = (await modelsRes.json()) as {
+      object: string
+      data: { id: string; owned_by: string }[]
+    }
+    expect(modelsBody.object).toBe('list')
+    expect(modelsBody.data.map((m) => ({ id: m.id, owned_by: m.owned_by }))).toEqual([
+      { id: 'gemini-4-neon', owned_by: 'gemini' },
+      { id: 'gemini-transcribe-1', owned_by: 'gemini' }
+    ])
   })
 })

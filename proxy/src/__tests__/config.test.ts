@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { loadConfig } from '../config.js'
+import { collectSecrets } from '../upstream.js'
 import {
+  TEST_GEMINI_KEY,
   TEST_OIDC_SECRET,
   TEST_OPENAI_KEY,
   TEST_SIGNING_SECRET,
@@ -95,5 +97,97 @@ describe('loadConfig', () => {
         MEETREC_PROXY_XAI_API_KEY: undefined
       })
     ).toThrow(/MEETREC_PROXY_XAI_API_KEY/i)
+    expect(() =>
+      loadConfig({
+        ...BASE_ENV,
+        MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER: 'gemini',
+        MEETREC_PROXY_GEMINI_API_KEY: undefined
+      })
+    ).toThrow(/MEETREC_PROXY_GEMINI_API_KEY/i)
+    expect(() =>
+      loadConfig({
+        ...BASE_ENV,
+        MEETREC_PROXY_UPSTREAM_AI_PROVIDER: 'gemini',
+        MEETREC_PROXY_GEMINI_API_KEY: undefined
+      })
+    ).toThrow(/MEETREC_PROXY_GEMINI_API_KEY/i)
+  })
+
+  it('loads native Gemini defaults, allowlists, independent role selection, and collectSecrets()', () => {
+    const cfg = loadConfig({
+      ...BASE_ENV,
+      MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER: 'gemini',
+      MEETREC_PROXY_UPSTREAM_AI_PROVIDER: 'gemini',
+      MEETREC_PROXY_GEMINI_API_KEY: TEST_GEMINI_KEY,
+      MEETREC_PROXY_GEMINI_BASE_URL: 'https://generativelanguage.googleapis.com/',
+      MEETREC_PROXY_GEMINI_VOICE_MODELS: 'gemini-transcribe-1,gemini-3.5-flash',
+      MEETREC_PROXY_GEMINI_AI_MODELS: 'gemini-3.5-flash'
+    })
+    expect(cfg.voice.provider).toBe('gemini')
+    expect(cfg.voice.baseUrl).toBe('https://generativelanguage.googleapis.com')
+    expect(cfg.voice.primaryModel).toBe('gemini-4-neon')
+    expect(cfg.voice.models).toEqual(['gemini-4-neon', 'gemini-transcribe-1', 'gemini-3.5-flash'])
+    expect(cfg.ai.provider).toBe('gemini')
+    expect(cfg.ai.primaryModel).toBe('gemini-4-neon')
+    expect(cfg.ai.models).toEqual(['gemini-4-neon', 'gemini-3.5-flash'])
+    expect(cfg.capabilities.diarize).toBe(true)
+    expect(collectSecrets(cfg)).toContain(TEST_GEMINI_KEY)
+
+    const mixed = loadConfig({
+      ...BASE_ENV,
+      MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER: 'openai',
+      MEETREC_PROXY_UPSTREAM_AI_PROVIDER: 'gemini',
+      MEETREC_PROXY_GEMINI_API_KEY: TEST_GEMINI_KEY
+    })
+    expect(mixed.voice.provider).toBe('openai')
+    expect(mixed.ai.provider).toBe('gemini')
+    expect(mixed.ai.baseUrl).toBe('https://generativelanguage.googleapis.com')
+    expect(collectSecrets(mixed)).toContain(TEST_GEMINI_KEY)
+    expect(collectSecrets(mixed)).toContain(TEST_OPENAI_KEY)
+  })
+
+  it('rejects insecure or malformed Gemini base URLs and path-injection model IDs', () => {
+    const geminiEnv = {
+      ...BASE_ENV,
+      MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER: 'gemini',
+      MEETREC_PROXY_UPSTREAM_AI_PROVIDER: 'gemini',
+      MEETREC_PROXY_GEMINI_API_KEY: TEST_GEMINI_KEY
+    }
+    expect(() =>
+      loadConfig({
+        ...geminiEnv,
+        MEETREC_PROXY_GEMINI_BASE_URL: 'http://generativelanguage.googleapis.com'
+      })
+    ).toThrow(/https:\/\//i)
+    expect(() =>
+      loadConfig({
+        ...geminiEnv,
+        MEETREC_PROXY_GEMINI_BASE_URL: 'https://user:pass@generativelanguage.googleapis.com'
+      })
+    ).toThrow(/credentials/i)
+    expect(() =>
+      loadConfig({
+        ...geminiEnv,
+        MEETREC_PROXY_GEMINI_BASE_URL: 'https://generativelanguage.googleapis.com?key=abc'
+      })
+    ).toThrow(/query parameters or fragments/i)
+    expect(() =>
+      loadConfig({
+        ...geminiEnv,
+        MEETREC_PROXY_GEMINI_BASE_URL: 'https://generativelanguage.googleapis.com#frag'
+      })
+    ).toThrow(/query parameters or fragments/i)
+    expect(() =>
+      loadConfig({
+        ...geminiEnv,
+        MEETREC_PROXY_GEMINI_AI_MODEL: '../admin'
+      })
+    ).toThrow(/model identifier/i)
+    expect(() =>
+      loadConfig({
+        ...geminiEnv,
+        MEETREC_PROXY_GEMINI_VOICE_MODELS: 'gemini-4-neon,bad/model?x=1'
+      })
+    ).toThrow(/model identifier/i)
   })
 })

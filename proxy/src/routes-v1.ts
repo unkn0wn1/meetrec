@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isSafeModelId } from './config-env.js'
 import { PayloadTooLargeError, readBodyBuffer, sendJson, sendOpenAiError } from './http.js'
 import { estimateSttMinutesFromBytes } from './quota.js'
 import type { RouteDeps } from './routes.js'
@@ -96,7 +97,10 @@ export async function handleTranscriptions(
     }
 
     const requestedModel = formString(form.get('model')) ?? deps.config.voice.primaryModel
-    if (!deps.config.voice.models.includes(requestedModel)) {
+    if (
+      !deps.config.voice.models.includes(requestedModel) ||
+      (deps.config.voice.provider === 'gemini' && !isSafeModelId(requestedModel))
+    ) {
       sendOpenAiError(
         res,
         400,
@@ -143,6 +147,7 @@ export async function handleTranscriptions(
       fileName,
       model: requestedModel,
       language: formString(form.get('language')),
+      prompt: formString(form.get('prompt')),
       responseFormat: formString(form.get('response_format')),
       chunkingStrategy: formString(form.get('chunking_strategy')),
       fetchImpl: deps.fetchImpl
@@ -273,7 +278,11 @@ export async function handleChatCompletions(
     }
 
     const requestedModel = typeof bodyObj.model === 'string' ? bodyObj.model.trim() : ''
-    if (!requestedModel || !deps.config.ai.models.includes(requestedModel)) {
+    if (
+      !requestedModel ||
+      !deps.config.ai.models.includes(requestedModel) ||
+      (deps.config.ai.provider === 'gemini' && !isSafeModelId(requestedModel))
+    ) {
       sendOpenAiError(
         res,
         400,

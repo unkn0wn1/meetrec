@@ -23,14 +23,30 @@ export function requireSigningSecret(raw: string | undefined): string {
   return value
 }
 
+export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9._-]+$/
+
+export function isSafeModelId(model: string): boolean {
+  return SAFE_MODEL_ID_RE.test(model)
+}
+
+export function validateSafeModelIds(models: string[], name: string): void {
+  for (const model of models) {
+    if (!isSafeModelId(model)) {
+      throw new Error(
+        `Invalid ${name} model identifier "${model}" (only letters, digits, ".", "_", "-" allowed)`
+      )
+    }
+  }
+}
+
 export function parseProvider(
   raw: string | undefined,
   fallback: UpstreamProvider,
   name: string
 ): UpstreamProvider {
   const value = nonEmpty(raw)?.toLowerCase() ?? fallback
-  if (value === 'openai' || value === 'xai') return value
-  throw new Error(`Invalid ${name}: "${value}" (expected "openai" or "xai")`)
+  if (value === 'openai' || value === 'xai' || value === 'gemini') return value
+  throw new Error(`Invalid ${name}: "${value}" (expected "openai", "xai", or "gemini")`)
 }
 
 export function requireUrl(
@@ -52,6 +68,9 @@ export function requireUrl(
   }
   if (parsed.username || parsed.password) {
     throw new Error(`${name} must not contain credentials`)
+  }
+  if (parsed.search || parsed.hash || value.includes('?') || value.includes('#')) {
+    throw new Error(`${name} must not contain query parameters or fragments`)
   }
   return value.replace(/\/+$/, '')
 }

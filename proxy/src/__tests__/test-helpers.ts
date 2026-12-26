@@ -8,6 +8,7 @@ export const TEST_ISSUER = 'https://idp.example.test'
 export const TEST_SIGNING_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef'
 export const TEST_OPENAI_KEY = 'sk-test-openai-secret-key-999999'
 export const TEST_XAI_KEY = 'xai-test-xai-secret-key-888888'
+export const TEST_GEMINI_KEY = 'AIzaSyTestGeminiSecretKey777777777'
 export const TEST_OIDC_SECRET = 'oidc-client-secret-777777'
 
 export interface MockIdp {
@@ -117,6 +118,8 @@ export function buildTestConfig(overrides: Record<string, string | undefined> = 
     MEETREC_PROXY_OPENAI_BASE_URL: 'https://api.openai.test',
     MEETREC_PROXY_XAI_API_KEY: TEST_XAI_KEY,
     MEETREC_PROXY_XAI_BASE_URL: 'https://api.xai.test',
+    MEETREC_PROXY_GEMINI_API_KEY: TEST_GEMINI_KEY,
+    MEETREC_PROXY_GEMINI_BASE_URL: 'https://generativelanguage.googleapis.test',
     ...overrides
   }
   return loadConfig(env)
