@@ -205,6 +205,36 @@ describe('WindowsCapture', () => {
     expect(onUnexpectedExit).toHaveBeenCalledTimes(1)
     expect(onUnexpectedExit.mock.calls[0]?.[0]?.reason).toContain('encoder error')
   })
+
+  it('rejects startup on timeout without a started event, kills both children, and leaves capture idle', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'meetrec-win-timeout-'))
+    tempDirs.push(dir)
+    const segPattern = join(dir, 'segments', 'seg-%05d.mp3')
+
+    const sidecar = new FakeChild()
+    const ffmpeg = new FakeChild()
+    // Simulate a hung sidecar/ffmpeg that never exits on stdin close so fallback kill() fires.
+    sidecar.stdin.destroy()
+    ffmpeg.stdin.destroy()
+    const spawnMock = ((cmd: string) =>
+      cmd.includes('meetrec-capture') ? sidecar : ffmpeg) as unknown as typeof spawn
+
+    const capture = new WindowsCapture({
+      spawnProcess: spawnMock,
+      resolveSidecar: async () => 'meetrec-capture.exe',
+      resolveFfmpeg: async () => 'ffmpeg.exe',
+      startGraceMs: 40
+    })
+
+    const startPromise = capture.start({ outPath: segPattern })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    sidecar.stderr.write('WASAPI COM init hung\n')
+
+    await expect(startPromise).rejects.toThrow(/timed out waiting to start: WASAPI COM init hung/)
+    expect(sidecar.killed).toBe(true)
+    expect(ffmpeg.killed).toBe(true)
+    await expect(capture.stop()).rejects.toThrow(/No recording is in progress/)
+  })
 })
 
 describe('listWindowsDevices', () => {

@@ -103,6 +103,30 @@ describe('planCapture', () => {
     expect(plan.mode).toBe('mix')
     expect(plan.mic).toBe('alsa_input.Mic')
     expect(plan.monitor).toBe('alsa_output.Speaker.monitor')
+    expect(plan.note).toBeNull()
+  })
+
+  it('falls back to mic-only with a clear note when a pinned renderId is missing (does not substitute default sink)', () => {
+    const parsed = parseFfmpegPulseSources(FFMPEG_SAMPLE)
+    const plan = planCapture(
+      { ...parsed, defaultSink: 'bluez_output.JBL' },
+      { renderId: 'alsa_output.UnpluggedHeadset.monitor' }
+    )
+    expect(plan.mode).toBe('mic-only')
+    expect(plan.monitor).toBeNull()
+    expect(plan.note).toContain('Selected meeting audio device is unavailable')
+  })
+
+  it('adds a clear user-facing note when a pinned micId is missing and falls back to default mic', () => {
+    const parsed = parseFfmpegPulseSources(FFMPEG_SAMPLE)
+    const plan = planCapture(
+      { ...parsed, defaultSink: 'bluez_output.JBL' },
+      { micId: 'alsa_input.UnpluggedUSB' }
+    )
+    expect(plan.mode).toBe('mix')
+    expect(plan.mic).toBe('alsa_input.Mic')
+    expect(plan.monitor).toBe('bluez_output.JBL.monitor')
+    expect(plan.note).toContain('Selected microphone is unavailable')
   })
 })
 

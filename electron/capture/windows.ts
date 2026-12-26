@@ -37,7 +37,7 @@ export { listWindowsDevices, startWindowsAudioProbe }
 
 const SAMPLE_RATE = 48_000
 const DUAL_TRACK_MP3_BITRATE = '128k'
-const DEFAULT_START_TIMEOUT_MS = 2500
+const DEFAULT_START_TIMEOUT_MS = 4000
 const SIDECAR_STOP_TIMEOUT_MS = 3000
 const FFMPEG_STOP_TIMEOUT_MS = 4000
 
@@ -171,13 +171,15 @@ export class WindowsCapture implements AudioCapture {
       const sidecarDetail = sidecarStderr.readErrorTail().trim()
       const ffmpegDetail = ffmpegStderr.readTail().trim()
       const detail =
-        startFailure.who === 'sidecar'
-          ? sidecarDetail || startFailure.errorMessage || ffmpegDetail
-          : ffmpegDetail || startFailure.errorMessage || sidecarDetail
+        startFailure.who === 'ffmpeg'
+          ? ffmpegDetail || startFailure.errorMessage || sidecarDetail
+          : sidecarDetail || startFailure.errorMessage || ffmpegDetail
       const prefix =
-        startFailure.who === 'sidecar'
-          ? 'Windows audio capture failed to start'
-          : 'ffmpeg failed to start'
+        startFailure.who === 'timeout'
+          ? 'Windows audio capture timed out waiting to start'
+          : startFailure.who === 'sidecar'
+            ? 'Windows audio capture failed to start'
+            : 'ffmpeg failed to start'
       throw new Error(detail ? `${prefix}: ${detail}` : `${prefix}.`)
     }
 
@@ -303,7 +305,7 @@ export function windowsFfmpegArgs(options: {
 }
 
 interface PipelineStartFailure {
-  who: 'sidecar' | 'ffmpeg'
+  who: 'sidecar' | 'ffmpeg' | 'timeout'
   errorMessage?: string
 }
 
@@ -315,10 +317,12 @@ function waitForPipelineStart(
 ): Promise<PipelineStartFailure | null> {
   return new Promise((resolve) => {
     let settled = false
+    let postStartTimer: ReturnType<typeof setTimeout> | null = null
     const done = (result: PipelineStartFailure | null): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (postStartTimer) clearTimeout(postStartTimer)
       sidecar.removeListener('exit', onSidecarExit)
       sidecar.removeListener('error', onSidecarError)
       ffmpeg.removeListener('exit', onFfmpegExit)
@@ -337,11 +341,13 @@ function waitForPipelineStart(
     ffmpeg.once('error', onFfmpegError)
 
     const timer = setTimeout(() => {
-      done(null)
+      done({ who: 'timeout' })
     }, timeoutMs)
 
     onStartedHook(() => {
-      setTimeout(() => done(null), 30)
+      clearTimeout(timer)
+      if (postStartTimer) return
+      postStartTimer = setTimeout(() => done(null), 30)
     })
   })
 }

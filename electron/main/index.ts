@@ -83,7 +83,11 @@ function createWindow(): BrowserWindow {
     window.show()
   })
 
-  attachHideToTray(window)
+  attachHideToTray(window, {
+    onHide: () => {
+      void stopAudioProbe()
+    }
+  })
   attachWindowSecurity(window)
   attachSessionEndHandlers(window)
   loadRenderer(window)

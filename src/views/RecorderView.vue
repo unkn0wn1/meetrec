@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
 import type { CaptureDeviceSelection } from '../../electron/shared/ipc-contract'
 import AppShell from '@/components/AppShell.vue'
 import RecordingBar from '@/components/RecordingBar.vue'
@@ -9,29 +9,57 @@ import { useSettingsStore } from '@/stores/settings'
 const session = useRecordingSessionStore()
 const settings = useSettingsStore()
 
+let mounted = false
+
+async function startIdleProbe(selection?: CaptureDeviceSelection): Promise<void> {
+  if (!mounted || document.hidden) return
+  if (session.phase !== 'idle' || !session.captureSupported) return
+  await session.startProbe(
+    selection ?? {
+      micId: settings.captureMicId,
+      renderId: settings.captureRenderId
+    }
+  )
+}
+
 async function initRecorder(): Promise<void> {
   await Promise.all([session.refresh(), settings.refresh()])
   await session.refreshDevices()
-  if (!session.isRecording && !session.isSaving && session.captureSupported) {
-    await session.startProbe({
-      micId: settings.captureMicId,
-      renderId: settings.captureRenderId
-    })
-  }
+  await startIdleProbe()
 }
 
 async function onSelectDevices(selection: CaptureDeviceSelection): Promise<void> {
   await settings.setCaptureDevices(selection)
-  if (!session.isRecording && !session.isSaving && session.captureSupported) {
-    await session.startProbe(selection)
-  }
+  await startIdleProbe(selection)
 }
 
+function onVisibilityChange(): void {
+  if (document.hidden) {
+    if (session.phase === 'idle') void session.stopProbe()
+    return
+  }
+  void startIdleProbe()
+}
+
+// Restart the idle probe cleanly whenever a recording finishes and returns to idle.
+watch(
+  () => session.phase,
+  (next, prev) => {
+    if (next === 'idle' && prev && prev !== 'idle') {
+      void startIdleProbe()
+    }
+  }
+)
+
 onMounted(() => {
+  mounted = true
+  document.addEventListener('visibilitychange', onVisibilityChange)
   void initRecorder()
 })
 
 onUnmounted(() => {
+  mounted = false
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   void session.stopProbe()
 })
 </script>

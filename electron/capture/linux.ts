@@ -41,6 +41,10 @@ const METER_WINDOW_SAMPLES = 4800
 
 const MONITOR_UNAVAILABLE_NOTE =
   'System audio monitor is unavailable, so only the microphone is being recorded.'
+const PINNED_RENDER_UNAVAILABLE_NOTE =
+  'Selected meeting audio device is unavailable; recording microphone only.'
+const PINNED_MIC_UNAVAILABLE_NOTE =
+  'Selected microphone is unavailable; using the system default microphone.'
 
 interface RunningCapture {
   child: ChildProcess
@@ -188,63 +192,64 @@ export function planCapture(
   devices: PulseDevices,
   selection?: { micOnly?: boolean; micId?: string | null; renderId?: string | null }
 ): LinuxCapturePlan {
+  const notes: string[] = []
   const requestedMic = selection?.micId?.trim() || null
-  const mic =
+  const pinnedMicFound = Boolean(
     requestedMic && devices.sources.some((source) => source.name === requestedMic)
-      ? requestedMic
-      : devices.defaultSource
+  )
+  const mic = pinnedMicFound ? requestedMic : devices.defaultSource
   if (!mic) {
     throw new Error('No default microphone found. Check PulseAudio / PipeWire sources.')
   }
+  if (requestedMic && !pinnedMicFound) {
+    notes.push(PINNED_MIC_UNAVAILABLE_NOTE)
+  }
   if (selection?.micOnly) {
-    return { mode: 'mic-only', mic, monitor: null, note: null }
+    return { mode: 'mic-only', mic, monitor: null, note: joinNotes(notes) }
   }
 
   const requestedRender = selection?.renderId?.trim() || null
-  const candidateMonitor = requestedRender
-    ? monitorNameForSink(requestedRender)
-    : devices.defaultSink
-      ? monitorNameForSink(devices.defaultSink)
-      : null
-
-  if (!candidateMonitor) {
-    return {
-      mode: 'mic-only',
-      mic,
-      monitor: null,
-      note: MONITOR_UNAVAILABLE_NOTE
-    }
-  }
-
-  const verified = devices.sources.some((source) => source.name === candidateMonitor)
-  if (!verified) {
-    const defaultMonitor = devices.defaultSink ? monitorNameForSink(devices.defaultSink) : null
-    if (
-      requestedRender &&
-      defaultMonitor &&
-      devices.sources.some((source) => source.name === defaultMonitor)
-    ) {
+  if (requestedRender) {
+    const pinnedMonitor = monitorNameForSink(requestedRender)
+    const verified = devices.sources.some((source) => source.name === pinnedMonitor)
+    if (!verified) {
+      notes.push(PINNED_RENDER_UNAVAILABLE_NOTE)
       return {
-        mode: 'mix',
+        mode: 'mic-only',
         mic,
-        monitor: defaultMonitor,
-        note: null
+        monitor: null,
+        note: joinNotes(notes)
       }
     }
     return {
+      mode: 'mix',
+      mic,
+      monitor: pinnedMonitor,
+      note: joinNotes(notes)
+    }
+  }
+
+  const defaultMonitor = devices.defaultSink ? monitorNameForSink(devices.defaultSink) : null
+  if (!defaultMonitor || !devices.sources.some((source) => source.name === defaultMonitor)) {
+    notes.push(MONITOR_UNAVAILABLE_NOTE)
+    return {
       mode: 'mic-only',
       mic,
       monitor: null,
-      note: MONITOR_UNAVAILABLE_NOTE
+      note: joinNotes(notes)
     }
   }
 
   return {
     mode: 'mix',
     mic,
-    monitor: candidateMonitor,
-    note: null
+    monitor: defaultMonitor,
+    note: joinNotes(notes)
   }
+}
+
+function joinNotes(notes: string[]): string | null {
+  return notes.length > 0 ? notes.join(' ') : null
 }
 
 export function ffmpegArgs(

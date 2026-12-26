@@ -29,16 +29,33 @@ function hideToTray(window: BrowserWindow): void {
   window.hide()
 }
 
+export interface HideToTrayWindowLike {
+  on(event: 'close', listener: (event: { preventDefault(): void }) => void): unknown
+  on(event: 'hide', listener: () => void): unknown
+  isMinimized(): boolean
+  restore(): void
+  setSkipTaskbar(skip: boolean): void
+  hide(): void
+}
+
 /**
  * Close (X) → hide to tray.
  * Minimize → leave as a normal WM minimize (stays in the bottom icon list).
  * Quit from the tray menu → exit via app.quit() so before-quit can stop active capture.
+ * Calls `onHide` whenever the window hides (including close-to-tray) so idle audio probes stop.
  */
-export function attachHideToTray(window: BrowserWindow): void {
+export function attachHideToTray(
+  window: HideToTrayWindowLike,
+  options?: { onHide?: () => void }
+): void {
+  window.on('hide', () => {
+    options?.onHide?.()
+  })
   window.on('close', (event) => {
     if (quitting) return
     event.preventDefault()
-    hideToTray(window)
+    options?.onHide?.()
+    hideToTray(window as BrowserWindow)
   })
 }
 

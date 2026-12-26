@@ -90,14 +90,19 @@ describe('mid-meeting capture exit monitoring', () => {
         cmd.includes('meetrec-capture')
           ? sidecar
           : ffmpeg) as unknown as typeof import('node:child_process').spawn,
-      startGraceMs: 10
+      startGraceMs: 200
     })
 
     const events: CaptureExitEvent[] = []
-    await capture.start({
+    const startPromise = capture.start({
       outPath: 'C:\\temp\\meetrec-test.mp3',
       onUnexpectedExit: (event) => events.push(event)
     })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    sidecar.stderr.write(
+      '{"type":"started","mode":"dual-track","sampleRate":48000,"channels":2,"micName":"Mic","renderName":"Spk"}\n'
+    )
+    await startPromise
 
     ffmpeg.stderr.write('Audio device disconnected\n')
     ffmpeg.emit('exit', 1, null)

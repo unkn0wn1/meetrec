@@ -49,6 +49,8 @@ export interface AudioProbeOptions {
   micId?: string | null
   renderId?: string | null
   sampleRate?: number
+  /** Guard checked before and after async spawn so recording:start always wins. */
+  isRecordingActive?: () => boolean
   onLevels: (event: CaptureLevelsEvent) => void
   onError?: (message: string) => void
 }

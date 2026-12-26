@@ -58,6 +58,7 @@ export function registerAppIpc(
     await startAudioProbe({
       micId: selection.micId,
       renderId: selection.renderId,
+      isRecordingActive: () => controller.isActive(),
       onLevels: (levels) => {
         if (controller.isActive()) return
         const now = Date.now()

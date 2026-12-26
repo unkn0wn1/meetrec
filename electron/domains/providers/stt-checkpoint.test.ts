@@ -10,6 +10,7 @@ import {
   STT_CHECKPOINT_VERSION,
   loadSttCheckpoint,
   saveSttCheckpoint,
+  sttCheckpointKey,
   type SttCheckpointFingerprint
 } from './stt-checkpoint'
 import { transcribeChunks } from './stt-chunk'
@@ -84,7 +85,7 @@ describe('stt-checkpoint persistence, resume, and invalidation', () => {
     expect(existsSync(checkpointPath)).toBe(true)
 
     const saved = await loadSttCheckpoint(checkpointPath, fingerprint)
-    expect(Array.from(saved.keys())).toEqual([0, 1, 2])
+    expect(Array.from(saved.keys())).toEqual(['single:0', 'single:1', 'single:2'])
 
     const retryPosted: string[] = []
     const progressEvents: Array<{ index: number; phase: string }> = []
@@ -128,8 +129,10 @@ describe('stt-checkpoint persistence, resume, and invalidation', () => {
       base,
       new Map([
         [
-          0,
+          sttCheckpointKey('single', 0),
           {
+            track: 'single',
+            trackIndex: 0,
             index: 0,
             offsetMs: 0,
             overlapMs: 0,
@@ -229,5 +232,167 @@ describe('stt-checkpoint persistence, resume, and invalidation', () => {
     expect(existsSync(layout.transcriptPath)).toBe(true)
     expect(JSON.parse(readFileSync(layout.transcriptPath, 'utf8')).text).toBe('Hello world')
     expect(existsSync(layout.sttCheckpointPath)).toBe(false)
+  })
+
+  it('resumes dual-track checkpoints across local and remote tracks using composite keys', async () => {
+    const dir = tempDir()
+    const checkpointPath = join(dir, 'stt-checkpoint.json')
+    const fingerprint = makeFingerprint({
+      totalChunks: 2,
+      audioChannels: 'dual-track',
+      tracks: [
+        { track: 'local', silent: false, chunkCount: 1 },
+        { track: 'remote', silent: false, chunkCount: 1 }
+      ]
+    })
+    const chunks = [
+      {
+        path: join(dir, 'local.mp3'),
+        fileName: 'local.mp3',
+        offsetSec: 0,
+        overlapSec: 0,
+        channel: 'local' as const,
+        fixedSpeakerLabel: 'You',
+        trackIndex: 0
+      },
+      {
+        path: join(dir, 'remote.mp3'),
+        fileName: 'remote.mp3',
+        offsetSec: 0,
+        overlapSec: 0,
+        channel: 'remote' as const,
+        trackIndex: 0
+      }
+    ]
+
+    await expect(
+      transcribeChunks({
+        chunks,
+        model: fingerprint.model,
+        createdAt: '2026-10-01T00:00:00.000Z',
+        timelineEndSec: 10,
+        checkpoint: { path: checkpointPath, fingerprint },
+        toPiece: pieceFromDiarizedPayload,
+        post: async (chunk) => {
+          if (chunk.fileName === 'remote.mp3') throw new Error('network blip')
+          return {
+            text: 'Local intro',
+            segments: [{ speaker: 'A', start: 0, end: 2, text: 'Local intro' }]
+          }
+        }
+      })
+    ).rejects.toThrow('network blip')
+
+    const saved = await loadSttCheckpoint(checkpointPath, fingerprint)
+    expect(Array.from(saved.keys())).toEqual(['local:0'])
+
+    const retryPosted: string[] = []
+    const doc = await transcribeChunks({
+      chunks,
+      model: fingerprint.model,
+      createdAt: '2026-10-01T00:00:00.000Z',
+      timelineEndSec: 10,
+      checkpoint: { path: checkpointPath, fingerprint },
+      toPiece: pieceFromDiarizedPayload,
+      post: async (chunk) => {
+        retryPosted.push(chunk.fileName)
+        return {
+          text: 'Remote reply',
+          segments: [{ speaker: 'A', start: 2.5, end: 5, text: 'Remote reply' }]
+        }
+      }
+    })
+
+    expect(retryPosted).toEqual(['remote.mp3'])
+    expect(
+      doc.segments.map((s) => ({ id: s.speakerId, label: s.speakerLabel, text: s.text }))
+    ).toEqual([
+      { id: 'speaker-local', label: 'You', text: 'Local intro' },
+      { id: 'speaker-1', label: 'Speaker 1', text: 'Remote reply' }
+    ])
+  })
+
+  it('invalidates dual-track checkpoint when track layout changes even with identical totalChunks', async () => {
+    const dir = tempDir()
+    const checkpointPath = join(dir, 'stt-checkpoint.json')
+    const oldFingerprint = makeFingerprint({
+      totalChunks: 2,
+      audioChannels: 'dual-track',
+      tracks: [
+        { track: 'local', silent: false, chunkCount: 1 },
+        { track: 'remote', silent: false, chunkCount: 1 }
+      ]
+    })
+    await saveSttCheckpoint(
+      checkpointPath,
+      oldFingerprint,
+      new Map([
+        [
+          sttCheckpointKey('local', 0),
+          {
+            track: 'local',
+            trackIndex: 0,
+            index: 0,
+            offsetMs: 0,
+            overlapMs: 0,
+            piece: {
+              text: 'Cached local line',
+              language: 'en',
+              segments: [{ speakerKey: 'A', start: 0, end: 2, text: 'Cached local line' }],
+              words: []
+            }
+          }
+        ]
+      ])
+    )
+
+    // Same totalChunks (2), but now local is silent and remote has 2 chunks: must discard stale checkpoint!
+    const newFingerprint = makeFingerprint({
+      totalChunks: 2,
+      audioChannels: 'dual-track',
+      tracks: [
+        { track: 'local', silent: true, chunkCount: 0 },
+        { track: 'remote', silent: false, chunkCount: 2 }
+      ]
+    })
+    expect((await loadSttCheckpoint(checkpointPath, newFingerprint)).size).toBe(0)
+
+    const posted: string[] = []
+    const doc = await transcribeChunks({
+      chunks: [
+        {
+          path: join(dir, 'remote-chunk-000.mp3'),
+          fileName: 'remote-chunk-000.mp3',
+          offsetSec: 0,
+          overlapSec: 0,
+          channel: 'remote',
+          trackIndex: 0
+        },
+        {
+          path: join(dir, 'remote-chunk-001.mp3'),
+          fileName: 'remote-chunk-001.mp3',
+          offsetSec: 1184,
+          overlapSec: 8,
+          channel: 'remote',
+          trackIndex: 1
+        }
+      ],
+      model: newFingerprint.model,
+      createdAt: '2026-10-01T00:00:00.000Z',
+      timelineEndSec: 1500,
+      checkpoint: { path: checkpointPath, fingerprint: newFingerprint },
+      toPiece: pieceFromDiarizedPayload,
+      post: async (chunk) => {
+        posted.push(chunk.fileName)
+        return {
+          text: `Fresh ${chunk.fileName}`,
+          segments: [{ speaker: 'A', start: 0, end: 5, text: `Fresh ${chunk.fileName}` }]
+        }
+      }
+    })
+
+    expect(posted).toEqual(['remote-chunk-000.mp3', 'remote-chunk-001.mp3'])
+    expect(doc.segments.every((s) => s.speakerId !== 'speaker-local')).toBe(true)
+    expect(doc.text).not.toContain('Cached local line')
   })
 })

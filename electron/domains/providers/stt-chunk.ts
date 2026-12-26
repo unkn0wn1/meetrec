@@ -6,8 +6,10 @@ import type { TranscriptDocument } from '../transcript/parse'
 import {
   loadSttCheckpoint,
   saveSttCheckpoint,
+  sttCheckpointKey,
   type SttCheckpointEntry,
-  type SttCheckpointFingerprint
+  type SttCheckpointFingerprint,
+  type SttCheckpointTrack
 } from './stt-checkpoint'
 import { STT_BITRATE, runSttFfmpeg } from './stt-prepare'
 import { stitchSttPieces, type SttPiece, type SttPieceAt, type SttTrackChannel } from './stt-stitch'
@@ -210,6 +212,7 @@ export async function transcribeChunks(input: {
       overlapSec?: number
       channel?: SttTrackChannel
       fixedSpeakerLabel?: string
+      trackIndex?: number
     }
   >
   model: string
@@ -224,14 +227,28 @@ export async function transcribeChunks(input: {
   }
 }): Promise<TranscriptDocument> {
   const count = input.chunks.length
-  const completed: Map<number, SttCheckpointEntry> = input.checkpoint
+  const completed: Map<string, SttCheckpointEntry> = input.checkpoint
     ? await loadSttCheckpoint(input.checkpoint.path, input.checkpoint.fingerprint)
     : new Map()
 
+  const trackCounters = new Map<SttCheckpointTrack, number>()
+  const chunkKeys: Array<{ track: SttCheckpointTrack; trackIndex: number; key: string }> =
+    input.chunks.map((chunk) => {
+      const track: SttCheckpointTrack = chunk.channel ?? 'single'
+      const nextCount = trackCounters.get(track) ?? 0
+      const trackIndex =
+        typeof chunk.trackIndex === 'number' && Number.isInteger(chunk.trackIndex)
+          ? chunk.trackIndex
+          : nextCount
+      trackCounters.set(track, Math.max(nextCount + 1, trackIndex + 1))
+      return { track, trackIndex, key: sttCheckpointKey(track, trackIndex) }
+    })
+
   for (let index = 0; index < count; index += 1) {
     const chunk = input.chunks[index]
-    if (!chunk) continue
-    if (completed.has(index)) {
+    const meta = chunkKeys[index]
+    if (!chunk || !meta) continue
+    if (completed.has(meta.key)) {
       input.onProgress?.({ index, count, phase: 'cached' })
       continue
     }
@@ -240,7 +257,9 @@ export async function transcribeChunks(input: {
       input.onProgress?.({ index, count, phase: 'waiting' })
     })
     const piece = input.toPiece(payload)
-    completed.set(index, {
+    completed.set(meta.key, {
+      track: meta.track,
+      trackIndex: meta.trackIndex,
       index,
       offsetMs: Math.round(chunk.offsetSec * 1000),
       overlapMs: Math.round((chunk.overlapSec ?? 0) * 1000),
@@ -254,7 +273,8 @@ export async function transcribeChunks(input: {
   const pieces: SttPieceAt[] = []
   for (let index = 0; index < count; index += 1) {
     const chunk = input.chunks[index]
-    const entry = completed.get(index)
+    const meta = chunkKeys[index]
+    const entry = meta ? completed.get(meta.key) : undefined
     if (!chunk || !entry) continue
     pieces.push({
       ...entry.piece,
