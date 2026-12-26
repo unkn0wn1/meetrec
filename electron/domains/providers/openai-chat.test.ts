@@ -21,11 +21,11 @@ describe('OpenAI reasoning model guards', () => {
     }
   })
 
-  it('omits temperature and uses max_completion_tokens for reasoning models', async () => {
+  it('omits temperature, uses max_completion_tokens, and enables json_object response_format', async () => {
     let seenBody: Record<string, unknown> = {}
     let seenSignal: AbortSignal | null | undefined
 
-    await completeMinutesOpenAi({
+    const result = await completeMinutesOpenAi({
       apiKey: 'sk-test',
       prompt: 'Summarize this meeting',
       model: 'o4-mini',
@@ -58,9 +58,11 @@ describe('OpenAI reasoning model guards', () => {
     expect('temperature' in seenBody).toBe(false)
     expect('max_tokens' in seenBody).toBe(false)
     expect(seenBody.max_completion_tokens).toBeGreaterThan(0)
+    expect(seenBody.response_format).toEqual({ type: 'json_object' })
+    expect(result.draft.overview).toBe('Aligned on Q4 goals.')
   })
 
-  it('sends temperature for standard chat models and max_tokens when requested', () => {
+  it('sends temperature for standard chat models and response_format when jsonMode is true', () => {
     expect(
       openAiChatRequestBody('gpt-4.1-mini', [{ role: 'user', content: 'hi' }], {
         temperature: 0.2,
@@ -76,12 +78,105 @@ describe('OpenAI reasoning model guards', () => {
     expect(
       openAiChatRequestBody('gpt-5-mini', [{ role: 'user', content: 'hi' }], {
         temperature: 0.2,
-        maxTokens: 100
+        maxTokens: 100,
+        jsonMode: true
       })
     ).toEqual({
       model: 'gpt-5-mini',
       messages: [{ role: 'user', content: 'hi' }],
-      max_completion_tokens: 100
+      max_completion_tokens: 100,
+      response_format: { type: 'json_object' }
     })
+  })
+
+  it('falls back once without response_format when OpenAI returns HTTP 400 rejecting response_format', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const result = await completeMinutesOpenAi({
+      apiKey: 'sk-test',
+      prompt: 'Summarize this meeting',
+      model: 'o1-mini',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        bodies.push(body)
+        if (bodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                message:
+                  "Invalid parameter: 'response_format' of type 'json_object' is not supported with this model."
+              }
+            }),
+            { status: 400 }
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '```json\n{"overview":"Fallback worked.","topic":"Fallback","decisions":[],"actions":[]}\n```'
+                }
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      }) as typeof fetch
+    })
+
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]?.response_format).toEqual({ type: 'json_object' })
+    expect('response_format' in (bodies[1] ?? {})).toBe(false)
+    expect(result.draft.topic).toBe('Fallback')
+  })
+
+  it('does not fall back on unrelated HTTP 400 errors', async () => {
+    let calls = 0
+    await expect(
+      completeMinutesOpenAi({
+        apiKey: 'sk-test',
+        prompt: 'Summarize',
+        model: 'gpt-4.1-mini',
+        fetchImpl: (async () => {
+          calls += 1
+          return new Response(JSON.stringify({ error: { message: 'Context length exceeded' } }), {
+            status: 400
+          })
+        }) as typeof fetch
+      })
+    ).rejects.toThrow('Context length exceeded')
+    expect(calls).toBe(1)
+  })
+
+  it('performs one corrective retry when OpenAI returns non-JSON text', async () => {
+    const seenMessages: Array<Array<{ role: string; content: string }>> = []
+    const result = await completeMinutesOpenAi({
+      apiKey: 'sk-test',
+      prompt: 'Summarize',
+      model: 'gpt-4.1-mini',
+      fetchImpl: (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          messages: Array<{ role: string; content: string }>
+        }
+        seenMessages.push(body.messages)
+        const content =
+          seenMessages.length === 1
+            ? 'Here is a prose summary without JSON.'
+            : JSON.stringify({
+                overview: 'Fixed JSON on retry.',
+                topic: 'Recovered',
+                decisions: ['Ship it'],
+                actions: []
+              })
+        return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+          status: 200
+        })
+      }) as typeof fetch
+    })
+
+    expect(seenMessages).toHaveLength(2)
+    expect(seenMessages[1]?.at(-1)?.content).toContain('valid JSON')
+    expect(result.draft.topic).toBe('Recovered')
   })
 })

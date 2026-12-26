@@ -1,10 +1,10 @@
 import { stat } from 'node:fs/promises'
 import type { TranscribeStage } from '../../shared/ipc-contract'
-import type { MinutesDraft } from '../minutes/markdown'
+import type { ChatMessage, MinutesDraft } from '../minutes/markdown'
 import { probeMp3DurationMs } from '../recording/segment-concat'
 import type { TranscriptDocument } from '../transcript/parse'
 import type { ActiveAuth } from './auth'
-import { completeMinutesOpenAi } from './openai-chat'
+import { completeChatOpenAi, completeMinutesOpenAi } from './openai-chat'
 import { postOpenAiTranscription, transcribeWavOpenAi } from './openai-stt'
 import {
   STT_CHUNK_MAX_SECONDS,
@@ -17,7 +17,7 @@ import {
 } from './stt-chunk'
 import { STT_BITRATE, prepareSttUpload, type PreparedSttAudio } from './stt-prepare'
 import { pieceFromDiarizedPayload, pieceFromWordPayload, type SttPiece } from './stt-stitch'
-import { completeMinutes } from './xai-chat'
+import { completeChatXai, completeMinutes } from './xai-chat'
 import { postXaiTranscription, transcribeWav } from './xai-stt'
 
 type StageReport = (stage: Exclude<TranscribeStage, 'saving'>, message?: string) => void
@@ -181,9 +181,37 @@ function isXai(auth: ActiveAuth): boolean {
   return auth.provider === 'xai-oauth' || auth.provider === 'xai-key'
 }
 
+export async function completeChatWithAuth(input: {
+  auth: ActiveAuth
+  messages: ChatMessage[]
+  jsonMode?: boolean
+  fetchImpl?: typeof fetch
+}): Promise<string> {
+  if (input.auth.provider === 'openai') {
+    return completeChatOpenAi({
+      apiKey: input.auth.token,
+      model: input.auth.model,
+      messages: input.messages,
+      jsonMode: input.jsonMode,
+      fetchImpl: input.fetchImpl
+    })
+  }
+  if (isXai(input.auth)) {
+    return completeChatXai({
+      apiKey: input.auth.token,
+      model: input.auth.model,
+      messages: input.messages,
+      jsonMode: input.jsonMode,
+      fetchImpl: input.fetchImpl
+    })
+  }
+  throw new Error('This provider is not available.')
+}
+
 export async function summarizeWithAuth(input: {
   auth: ActiveAuth
   prompt: string
+  jsonMode?: boolean
   fetchImpl?: typeof fetch
   onStage?: (stage: 'waiting') => void
 }): Promise<{ draft: MinutesDraft; markdown: string }> {
@@ -193,6 +221,7 @@ export async function summarizeWithAuth(input: {
       apiKey: input.auth.token,
       prompt: input.prompt,
       model: input.auth.model,
+      jsonMode: input.jsonMode,
       fetchImpl: input.fetchImpl
     })
   }
@@ -201,6 +230,7 @@ export async function summarizeWithAuth(input: {
       apiKey: input.auth.token,
       prompt: input.prompt,
       model: input.auth.model,
+      jsonMode: input.jsonMode,
       fetchImpl: input.fetchImpl
     })
   }

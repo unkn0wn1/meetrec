@@ -191,6 +191,99 @@ describe('LibraryService.delete cloud flag', () => {
   })
 })
 
+describe('LibraryService.summarize', () => {
+  const dirs: string[] = []
+
+  afterEach(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+    dirs.length = 0
+  })
+
+  it('passes speaker-attributed timestamped turns to the AI provider and writes summary.md atomically', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-lib-sum-'))
+    dirs.push(root)
+    const id = '2026-09-25T11-00-00-000Z-sum001'
+    const layout = recordingLayout(root, id)
+    const meta = emptyMeta({ id, startedAt: '2026-09-25T11:00:00.000Z' })
+    meta.speakers = [
+      { id: 'speaker-1', label: 'Speaker 1', name: 'Alice' },
+      { id: 'speaker-2', label: 'Speaker 2', name: '' }
+    ]
+    await writeMeta(root, meta)
+    writeFileSync(layout.audioPath, 'mp3')
+    writeFileSync(
+      layout.transcriptPath,
+      JSON.stringify({
+        text: 'Flat prose without speaker names.',
+        language: 'en',
+        durationSec: 60,
+        words: [],
+        segments: [
+          {
+            speakerId: 'speaker-1',
+            speakerLabel: 'Speaker 1',
+            start: 14,
+            end: 18,
+            text: 'We will ship the Windows installer first.'
+          },
+          {
+            speakerId: 'speaker-2',
+            speakerLabel: 'Speaker 2',
+            start: 20,
+            end: 25,
+            text: 'I will test the signed build.'
+          }
+        ],
+        model: 'gpt-4o-transcribe-diarize',
+        createdAt: '2026-09-25T11:01:00.000Z'
+      })
+    )
+
+    let seenPrompt = ''
+    let seenResponseFormat: unknown
+    const service = new LibraryService(
+      () => root,
+      async () => ({ provider: 'openai', token: 'sk-test', model: 'gpt-4.1-mini' }),
+      undefined,
+      () => null,
+      (async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          response_format?: unknown
+          messages: Array<{ role: string; content: string }>
+        }
+        seenResponseFormat = body.response_format
+        seenPrompt = body.messages.find((m) => m.role === 'user')?.content ?? ''
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    overview: 'Alice and Speaker 2 aligned on the Windows installer rollout.',
+                    topic: 'Windows installer rollout',
+                    decisions: ['Ship the Windows installer first.'],
+                    actions: [{ text: 'Test the signed build', owner: 'Speaker 2' }]
+                  })
+                }
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      }) as typeof fetch
+    )
+
+    const detail = await service.summarize(id)
+
+    expect(seenResponseFormat).toEqual({ type: 'json_object' })
+    expect(seenPrompt).toContain('[00:00:14] Alice: We will ship the Windows installer first.')
+    expect(seenPrompt).toContain('[00:00:20] Speaker 2: I will test the signed build.')
+    expect(detail.meta.topic).toBe('Windows installer rollout')
+    expect(detail.summary).toContain('- Test the signed build (Speaker 2)')
+    expect(readFileSync(layout.summaryPath, 'utf8')).toContain('Windows installer rollout')
+  })
+})
+
 function unusedAuth(): Promise<never> {
   return Promise.reject(new Error('unused'))
 }

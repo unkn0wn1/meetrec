@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isSafeRecordingId } from '../../capture/paths'
-import { minutesPrompt, topicFromMarkdown } from '../minutes/markdown'
+import { formatAttributedTranscript } from '../minutes/format-turns'
+import { summarizeTranscript } from '../minutes/hierarchical'
 import { saveSummary } from '../minutes/job'
+import { topicFromMarkdown } from '../minutes/markdown'
 import type {
   LibraryListItem,
   ProviderRole,
@@ -11,18 +13,12 @@ import type {
 } from '../../shared/ipc-contract'
 import type { ActiveAuth } from '../providers/auth'
 import { providerGateHint } from '../providers/auth'
-import { summarizeWithAuth, transcribeWithAuth } from '../providers/dispatch'
+import { completeChatWithAuth, transcribeWithAuth } from '../providers/dispatch'
 import { saveTranscript } from '../transcript/job'
 import { parseTranscript, type TranscriptDocument } from '../transcript/parse'
 import { resolveLibraryAudio } from './encode-mp3'
 import { LIBRARY_AUDIO_FILE, libraryAudioContentType, recordingLayout } from './layout'
-import {
-  applySpeakerNames,
-  uploadFlags,
-  type RecordingMeta,
-  type RecordingUploads,
-  type Speaker
-} from './meta'
+import { applySpeakerNames, uploadFlags, type RecordingMeta, type RecordingUploads } from './meta'
 import {
   deleteRecording,
   loadRecording,
@@ -50,7 +46,8 @@ export class LibraryService {
     },
     private readonly removeCloudCopies: RemoveCloudCopies = () =>
       Promise.reject(new Error('Cloud delete is not available.')),
-    private readonly getActiveRecordingId: () => string | null = () => null
+    private readonly getActiveRecordingId: () => string | null = () => null,
+    private readonly fetchImpl?: typeof fetch
   ) {}
 
   async list(): Promise<LibraryListItem[]> {
@@ -125,7 +122,7 @@ export class LibraryService {
 
   async summarize(
     id: string,
-    report: (stage: SummarizeStage) => void = () => {}
+    report: (stage: SummarizeStage, message?: string) => void = () => {}
   ): Promise<LibraryDetail> {
     const stored = await this.require(id)
     if (!stored.flags.hasTranscript) {
@@ -135,11 +132,21 @@ export class LibraryService {
     report('preparing')
     const layout = recordingLayout(this.recordingsDir(), id)
     const transcript = await readTranscript(layout.transcriptPath)
-    if (!transcript?.text.trim()) {
+    if (!transcript || !formatAttributedTranscript(transcript, stored.meta.speakers).trim()) {
       throw new Error('The transcript file is empty.')
     }
-    const prompt = minutesPrompt(transcript.text, speakerLines(stored.meta.speakers, transcript))
-    const result = await summarizeWithAuth({ auth, prompt, onStage: report })
+    const result = await summarizeTranscript({
+      transcript,
+      speakerNames: stored.meta.speakers,
+      completeChat: (messages, options) =>
+        completeChatWithAuth({
+          auth,
+          messages,
+          jsonMode: options?.jsonMode,
+          fetchImpl: this.fetchImpl
+        }),
+      onStage: report
+    })
     const topic = result.draft.topic.trim() || topicFromMarkdown(result.markdown)
     report('saving')
     await saveSummary({
@@ -184,20 +191,6 @@ async function readTranscript(path: string): Promise<TranscriptDocument | null> 
   } catch {
     return null
   }
-}
-
-function speakerLines(speakers: Speaker[], transcript: TranscriptDocument): string[] {
-  const named = new Map(
-    speakers.map((speaker) => [speaker.id, speaker.name.trim() || speaker.label])
-  )
-  const lines: string[] = []
-  for (const segment of transcript.segments) {
-    const name = named.get(segment.speakerId) || segment.speakerLabel
-    if (!lines.some((line) => line.startsWith(`${name}:`))) {
-      lines.push(`${name}: labeled ${segment.speakerLabel}`)
-    }
-  }
-  return lines
 }
 
 export async function readAudioBytes(
