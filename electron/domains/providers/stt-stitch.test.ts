@@ -332,13 +332,13 @@ describe('stitchSttPieces', () => {
     expect(wordDoc.words.find((w) => w.text === 'Carol')?.speaker).toBe(2)
   })
 
-  it('supports Phase 2 dual-track channel hooks (local=Me and remote diarized)', () => {
+  it('supports Phase 2 dual-track channel hooks (local=You and remote diarized as Speaker 1, 2, ...)', () => {
     const doc = stitchSttPieces(
       [
         {
           ...segPiece(0, [seg('A', 0, 2, 'Hi team')]),
           channel: 'local',
-          fixedSpeakerLabel: 'Me'
+          fixedSpeakerLabel: 'You'
         },
         {
           ...segPiece(0, [seg('A', 1, 3, 'Hello back'), seg('B', 4, 5, 'Good morning')]),
@@ -350,9 +350,9 @@ describe('stitchSttPieces', () => {
     expect(
       doc.segments.map((s) => ({ id: s.speakerId, label: s.speakerLabel, text: s.text }))
     ).toEqual([
-      { id: 'speaker-local', label: 'Me', text: 'Hi team' },
-      { id: 'speaker-2', label: 'Speaker 2', text: 'Hello back' },
-      { id: 'speaker-3', label: 'Speaker 3', text: 'Good morning' }
+      { id: 'speaker-local', label: 'You', text: 'Hi team' },
+      { id: 'speaker-1', label: 'Speaker 1', text: 'Hello back' },
+      { id: 'speaker-2', label: 'Speaker 2', text: 'Good morning' }
     ])
   })
 

@@ -14,7 +14,18 @@ import {
 import { PROVIDER_IDS } from '../providers/ids'
 import { providerDefinition } from '../providers/registry'
 import { idleProbe } from '../providers/probes'
+import type { PublicOAuthPending } from './oauth-session'
 import type { AppSettings } from './settings-file'
+
+export function snapshotOauthFrom(pending: PublicOAuthPending | null): SnapshotOauth {
+  return {
+    pending: Boolean(pending),
+    userCode: pending?.userCode ?? null,
+    verificationUrl: pending?.verificationUrl ?? null,
+    expiresAt: pending?.expiresAt ?? null,
+    intervalSec: pending?.intervalSec ?? null
+  }
+}
 
 export interface LiveEntry {
   state: 'ok' | 'bad'
@@ -68,7 +79,8 @@ export function buildSettingsSnapshot(input: {
     destination: input.settings.destination,
     autoRecord: input.settings.autoRecord,
     silenceAutoStop: input.settings.silenceAutoStop,
-    silenceAutoStopSeconds: input.settings.silenceAutoStopSeconds
+    silenceAutoStopSeconds: input.settings.silenceAutoStopSeconds,
+    capture: input.settings.capture
   }
 }
 

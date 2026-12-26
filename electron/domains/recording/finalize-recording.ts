@@ -1,5 +1,5 @@
 import { rm, stat } from 'node:fs/promises'
-import type { CaptureMode, CaptureStopResult } from '../../capture'
+import type { AudioChannels, CaptureMode, CaptureStopResult } from '../../capture'
 import type { RecordingStopResult } from '../../shared/ipc-contract'
 import { encodeWavToLibraryMp3 } from './encode-mp3'
 import { CAPTURE_AUDIO_FILE, LIBRARY_AUDIO_FILE, recordingLayout } from './layout'
@@ -72,6 +72,7 @@ export async function finalizeStoppedRecording(input: {
       endedAt,
       durationMs,
       captureMode: session.captureMode,
+      ...(session.audioChannels ? { audioChannels: session.audioChannels } : {}),
       note: session.note,
       paths: { ...base.paths, audio: LIBRARY_AUDIO_FILE }
     })
@@ -160,6 +161,7 @@ export async function salvageStoppedRecording(input: {
         endedAt,
         durationMs,
         captureMode: session.captureMode,
+        ...(session.audioChannels ? { audioChannels: session.audioChannels } : {}),
         note,
         paths: { ...base.paths, audio: LIBRARY_AUDIO_FILE }
       })
@@ -222,6 +224,7 @@ export async function persistStartedSession(input: {
   startedAt: string
   segmentsDir: string
   captureMode: CaptureMode
+  audioChannels?: AudioChannels
   note: string | null
   pid: number | null
   title?: string | null
@@ -235,6 +238,7 @@ export async function persistStartedSession(input: {
     lastSeenAt: input.startedAt,
     segmentDir: input.segmentsDir,
     format: 'mp3-segments',
+    ...(input.audioChannels ? { audioChannels: input.audioChannels } : {}),
     pid: input.pid ?? process.pid,
     status: 'recording'
   }
@@ -245,6 +249,7 @@ export async function persistStartedSession(input: {
       id: input.id,
       startedAt: input.startedAt,
       captureMode: input.captureMode,
+      audioChannels: input.audioChannels,
       note: input.note,
       title: input.title ?? null,
       calendar: input.calendar ?? null

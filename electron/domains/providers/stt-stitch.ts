@@ -34,9 +34,9 @@ export interface SttPieceAt extends SttPiece {
   offsetSec: number
   /** Overlap with the preceding chunk in seconds (0 for the first chunk). */
   overlapSec?: number
-  /** Phase 2 dual-track hook: fixed track channel (`'local'` = Me, `'remote'` = Remote). */
+  /** Phase 2 dual-track hook: fixed track channel (`'local'` = You, `'remote'` = Remote). */
   channel?: SttTrackChannel
-  /** Optional explicit fixed speaker label for single-track/channel pieces (e.g. `'Me'`). */
+  /** Optional explicit fixed speaker label for single-track/channel pieces (e.g. `'You'`). */
   fixedSpeakerLabel?: string
 }
 
@@ -105,6 +105,7 @@ export function stitchSttPieces(
   options: { model: string; createdAt: string; timelineEndSec: number }
 ): TranscriptDocument {
   const canonicals: CanonicalSpeaker[] = []
+  let numberedSpeakerCount = 0
   const tracks = new Map<string, TrackState>()
   let language: string | null = null
   let hadAnyOverlap = false
@@ -128,10 +129,13 @@ export function stitchSttPieces(
 
   const allocateCanonical = (channel?: SttTrackChannel, fixedLabel?: string): CanonicalSpeaker => {
     const index = canonicals.length
+    const isFixed = Boolean(fixedLabel)
+    const displayIndex = isFixed ? -1 : numberedSpeakerCount
+    if (!isFixed) numberedSpeakerCount += 1
     const entry: CanonicalSpeaker = {
       index,
-      id: channel === 'local' && fixedLabel ? 'speaker-local' : speakerId(index),
-      label: fixedLabel ?? speakerLabel(index),
+      id: channel === 'local' && fixedLabel ? 'speaker-local' : speakerId(displayIndex),
+      label: fixedLabel ?? speakerLabel(displayIndex),
       channel,
       fixedKey: fixedLabel ? `${channel ?? 'any'}\0${fixedLabel}` : undefined
     }
@@ -140,7 +144,7 @@ export function stitchSttPieces(
   }
 
   const resolveFixedSpeaker = (piece: SttPieceAt): CanonicalSpeaker | null => {
-    const fixedLabel = piece.fixedSpeakerLabel?.trim() || (piece.channel === 'local' ? 'Me' : '')
+    const fixedLabel = piece.fixedSpeakerLabel?.trim() || (piece.channel === 'local' ? 'You' : '')
     if (!fixedLabel) return null
     const fixedKey = `${piece.channel ?? 'any'}\0${fixedLabel}`
     return (

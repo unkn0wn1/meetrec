@@ -108,7 +108,8 @@ async function recoverFolder(
       existing ??
       emptyMeta({
         id,
-        startedAt
+        startedAt,
+        audioChannels: journal?.audioChannels ?? null
       })
     const updated = {
       ...base,
@@ -150,7 +151,8 @@ async function recoverFolder(
   const latestSegMtime = segments.reduce((max, seg) => Math.max(max, seg.mtimeMs), 0)
   const endedAt = resolveEndedAt(journal, latestSegMtime || null, nowMs)
   const durationMs = resolveDurationMs(result.durationMs, startedAt, endedAt, result.bytes)
-  const base = existing ?? emptyMeta({ id, startedAt })
+  const base =
+    existing ?? emptyMeta({ id, startedAt, audioChannels: journal?.audioChannels ?? null })
   const updated = {
     ...base,
     endedAt,

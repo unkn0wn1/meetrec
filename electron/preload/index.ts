@@ -3,6 +3,7 @@ import type { CalendarStatus } from '../shared/calendar-contract'
 import type {
   LibraryJobProgress,
   MeetrecApi,
+  RecordingLevels,
   RecordingRecoveryNotice,
   RecordingStatus,
   UpdateSnapshot
@@ -26,9 +27,13 @@ const api: MeetrecApi = {
     start: () => ipcRenderer.invoke(IPC.recordingStart),
     stop: () => ipcRenderer.invoke(IPC.recordingStop),
     status: () => ipcRenderer.invoke(IPC.recordingStatus),
+    listDevices: () => ipcRenderer.invoke(IPC.recordingListDevices),
+    startProbe: (selection) => ipcRenderer.invoke(IPC.recordingStartProbe, selection),
+    stopProbe: () => ipcRenderer.invoke(IPC.recordingStopProbe),
     recovered: () => ipcRenderer.invoke(IPC.recordingGetRecovered),
     dismissRecovered: () => ipcRenderer.invoke(IPC.recordingDismissRecovered),
     onChanged: (listener) => subscribe<RecordingStatus>(IPC.recordingChanged, listener),
+    onLevels: (listener) => subscribe<RecordingLevels>(IPC.recordingLevels, listener),
     onRecovered: (listener) =>
       subscribe<RecordingRecoveryNotice | null>(IPC.recordingRecovered, listener)
   },
@@ -76,7 +81,8 @@ const api: MeetrecApi = {
     validate: () => ipcRenderer.invoke(IPC.settingsValidate),
     setDestination: (destination) => ipcRenderer.invoke(IPC.settingsSetDestination, destination),
     setAutoRecord: (enabled) => ipcRenderer.invoke(IPC.settingsSetAutoRecord, enabled),
-    setSilenceAutoStop: (input) => ipcRenderer.invoke(IPC.settingsSetSilenceAutoStop, input)
+    setSilenceAutoStop: (input) => ipcRenderer.invoke(IPC.settingsSetSilenceAutoStop, input),
+    setCaptureDevices: (input) => ipcRenderer.invoke(IPC.settingsSetCaptureDevices, input)
   },
   updater: {
     get: () => ipcRenderer.invoke(IPC.updaterGet),

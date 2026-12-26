@@ -6,7 +6,7 @@
 - Top-level modes: **Library**, **Record**, **Calendar**, and **Settings**. Calendar stays disabled until Google or Microsoft calendar is connected. The tooltip is "Connect a calendar in Settings".
 - The header also has a search control on Library, Record, Calendar, Settings, and Recording detail. It stays disabled until Meeting search is on and the models are ready. While it is off, the tooltip is "Turn on Meeting search in Settings". While models download, the control shows a spinner and the file name and size. A ready click opens a search dialog. A hit closes the dialog and opens that recording. The calendar prompt does not show the control.
 - Library, Record, Calendar, Settings, and Recording detail share one centered column, `max-w-3xl` (48rem), with horizontal padding `px-6`, through `AppShell`.
-- Record’s timer and Start / Stop stay in a left-aligned `max-w-md` block under that header. The header still spans the shell.
+- Record’s 56px single-row **Recording Bar** sits in a `max-w-2xl` block under the header: red recording dot + `HH:MM:SS` tabular timer (`01:12:45`), stacked **`You`** and **`Meeting`** VU meters (`120px × 6px`, green fill on grey track, no dB/peak numbers), a device picker button (mic icon + chevron) opening a popover with **`Microphone`** and **`Meeting sound from`** selects (defaulting to `Same as Windows (<device>)` / `Same as Linux (<device>)`, persisted in `settings.json`), and **Start / Stop** on the right. Inline non-blocking silence warnings appear under the bar if the mic stays near zero for 15 s (turning `"You"` amber with a **Choose microphone** link) or meeting audio stays near zero for 60 s in mix/dual-track mode, clearing immediately on signal.
   On macOS, Start stays disabled and the panel shows that capture is not available in this build (Linux / Windows only until ScreenCaptureKit ships). The calendar prompt disables Start recording and Auto-arm the same way.
 - The main window opens at 960×720. Navigation does not resize it. There is no minimum width; below 48rem the column shrinks with the window.
 - The calendar prompt (`#/calendar-prompt`, 420×400) is not in this shell. It also does not show the update banner. When a calendar start records microphone only, that window stays open and shows the capture note. Close does not stop the recording. A manual Record start does not open the prompt; the Record tab shows the note there.
@@ -65,8 +65,8 @@ Under Electron `userData` (on Linux, `~/.config/meetrec`):
 
 ```
 recordings/<id>/
-  meta.json          # id, startedAt, endedAt, durationMs, speakers[], topic?, recovered?, paths
-  audio.mp3          # durable mix after Stop (stream-copied from segments)
+  meta.json          # id, startedAt, endedAt, durationMs, speakers[], topic?, audioChannels?, recovered?, paths
+  audio.mp3          # durable audio after Stop (stream-copied from segments)
   segments/          # rolling 10s MP3 segments (removed after audio.mp3 + meta.json commit)
   session.json       # atomic active-session journal (removed after audio.mp3 + meta.json commit)
   transcript.json    # STT result and diarization segments

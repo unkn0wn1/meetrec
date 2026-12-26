@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
+  type CaptureDeviceSelection,
   type ProviderCardStatus,
   type ProviderId,
   type ProviderRole,
@@ -29,6 +30,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const autoRecord = ref(false)
   const silenceAutoStop = ref(false)
   const silenceAutoStopSeconds = ref(SILENCE_AUTO_STOP_SECONDS_DEFAULT)
+  const captureMicId = ref<string | null>(null)
+  const captureRenderId = ref<string | null>(null)
   const loading = ref(false)
   const saving = ref(false)
   const testingProviderId = ref<ProviderId | null>(null)
@@ -53,6 +56,8 @@ export const useSettingsStore = defineStore('settings', () => {
     autoRecord.value = status.autoRecord
     silenceAutoStop.value = status.silenceAutoStop
     silenceAutoStopSeconds.value = status.silenceAutoStopSeconds
+    captureMicId.value = status.capture?.micId ?? null
+    captureRenderId.value = status.capture?.renderId ?? null
     error.value = null
   }
 
@@ -174,6 +179,11 @@ export const useSettingsStore = defineStore('settings', () => {
     await save(() => useMeetrec().settings.setSilenceAutoStop({ enabled, seconds }))
   }
 
+  async function setCaptureDevices(next: CaptureDeviceSelection): Promise<void> {
+    if (next.micId === captureMicId.value && next.renderId === captureRenderId.value) return
+    await save(() => useMeetrec().settings.setCaptureDevices(next))
+  }
+
   async function save(call: () => Promise<SettingsStatus>): Promise<SettingsStatus | null> {
     saving.value = true
     try {
@@ -207,6 +217,8 @@ export const useSettingsStore = defineStore('settings', () => {
     autoRecord,
     silenceAutoStop,
     silenceAutoStopSeconds,
+    captureMicId,
+    captureRenderId,
     loading,
     saving,
     testingProviderId,
@@ -226,7 +238,8 @@ export const useSettingsStore = defineStore('settings', () => {
     signOutXaiOAuth,
     setDestination,
     setAutoRecord,
-    setSilenceAutoStop
+    setSilenceAutoStop,
+    setCaptureDevices
   }
 })
 

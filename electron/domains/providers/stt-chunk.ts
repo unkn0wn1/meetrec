@@ -6,11 +6,13 @@ import type { TranscriptDocument } from '../transcript/parse'
 import {
   loadSttCheckpoint,
   saveSttCheckpoint,
+  sttCheckpointKey,
   type SttCheckpointEntry,
-  type SttCheckpointFingerprint
+  type SttCheckpointFingerprint,
+  type SttCheckpointTrack
 } from './stt-checkpoint'
 import { STT_BITRATE, runSttFfmpeg } from './stt-prepare'
-import { stitchSttPieces, type SttPiece, type SttPieceAt } from './stt-stitch'
+import { stitchSttPieces, type SttPiece, type SttPieceAt, type SttTrackChannel } from './stt-stitch'
 
 /** Max upload size per STT request (20 MB, safely below OpenAI's 25 MB limit). */
 export const STT_UPLOAD_MAX_BYTES = 20_000_000
@@ -142,6 +144,7 @@ export async function splitPreparedMp3(
     durationSec?: number | null
     maxChunkSec?: number
     overlapSec?: number
+    filePrefix?: string
   }
 ): Promise<SttSplitResult> {
   const resolveFfmpeg = options?.resolveFfmpeg ?? (() => resolveFfmpegBinary())
@@ -179,8 +182,9 @@ export async function splitPreparedMp3(
   })
 
   const chunks: SttChunkFile[] = []
+  const prefix = options?.filePrefix ? `${options.filePrefix}-` : ''
   for (const win of windows) {
-    const fileName = `chunk-${String(win.index).padStart(3, '0')}.mp3`
+    const fileName = `${prefix}chunk-${String(win.index).padStart(3, '0')}.mp3`
     const chunkPath = join(dir, fileName)
     const sliceDuration = Math.max(0.05, roundSec(win.endSec - win.startSec))
     await runFfmpeg(ffmpeg, sttChunkSliceArgs(preparedPath, chunkPath, win.startSec, sliceDuration))
@@ -203,7 +207,14 @@ export async function splitPreparedMp3(
 }
 
 export async function transcribeChunks(input: {
-  chunks: Array<Pick<SttChunkFile, 'path' | 'fileName' | 'offsetSec'> & { overlapSec?: number }>
+  chunks: Array<
+    Pick<SttChunkFile, 'path' | 'fileName' | 'offsetSec'> & {
+      overlapSec?: number
+      channel?: SttTrackChannel
+      fixedSpeakerLabel?: string
+      trackIndex?: number
+    }
+  >
   model: string
   createdAt: string
   timelineEndSec: number
@@ -216,14 +227,28 @@ export async function transcribeChunks(input: {
   }
 }): Promise<TranscriptDocument> {
   const count = input.chunks.length
-  const completed: Map<number, SttCheckpointEntry> = input.checkpoint
+  const completed: Map<string, SttCheckpointEntry> = input.checkpoint
     ? await loadSttCheckpoint(input.checkpoint.path, input.checkpoint.fingerprint)
     : new Map()
 
+  const trackCounters = new Map<SttCheckpointTrack, number>()
+  const chunkKeys: Array<{ track: SttCheckpointTrack; trackIndex: number; key: string }> =
+    input.chunks.map((chunk) => {
+      const track: SttCheckpointTrack = chunk.channel ?? 'single'
+      const nextCount = trackCounters.get(track) ?? 0
+      const trackIndex =
+        typeof chunk.trackIndex === 'number' && Number.isInteger(chunk.trackIndex)
+          ? chunk.trackIndex
+          : nextCount
+      trackCounters.set(track, Math.max(nextCount + 1, trackIndex + 1))
+      return { track, trackIndex, key: sttCheckpointKey(track, trackIndex) }
+    })
+
   for (let index = 0; index < count; index += 1) {
     const chunk = input.chunks[index]
-    if (!chunk) continue
-    if (completed.has(index)) {
+    const meta = chunkKeys[index]
+    if (!chunk || !meta) continue
+    if (completed.has(meta.key)) {
       input.onProgress?.({ index, count, phase: 'cached' })
       continue
     }
@@ -232,7 +257,9 @@ export async function transcribeChunks(input: {
       input.onProgress?.({ index, count, phase: 'waiting' })
     })
     const piece = input.toPiece(payload)
-    completed.set(index, {
+    completed.set(meta.key, {
+      track: meta.track,
+      trackIndex: meta.trackIndex,
       index,
       offsetMs: Math.round(chunk.offsetSec * 1000),
       overlapMs: Math.round((chunk.overlapSec ?? 0) * 1000),
@@ -246,12 +273,15 @@ export async function transcribeChunks(input: {
   const pieces: SttPieceAt[] = []
   for (let index = 0; index < count; index += 1) {
     const chunk = input.chunks[index]
-    const entry = completed.get(index)
+    const meta = chunkKeys[index]
+    const entry = meta ? completed.get(meta.key) : undefined
     if (!chunk || !entry) continue
     pieces.push({
       ...entry.piece,
       offsetSec: chunk.offsetSec,
-      overlapSec: chunk.overlapSec ?? entry.overlapMs / 1000
+      overlapSec: chunk.overlapSec ?? entry.overlapMs / 1000,
+      ...(chunk.channel ? { channel: chunk.channel } : {}),
+      ...(chunk.fixedSpeakerLabel ? { fixedSpeakerLabel: chunk.fixedSpeakerLabel } : {})
     })
   }
 

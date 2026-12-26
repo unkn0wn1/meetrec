@@ -1,4 +1,4 @@
-import { formatDuration } from '../../electron/capture/duration'
+import { formatMinutesSeconds } from '../../electron/capture/duration'
 import {
   SUMMARIZE_STAGES,
   TRANSCRIBE_STAGES,
@@ -44,7 +44,7 @@ export function progressLabel(job: LibraryJobKind, stage: string, message?: stri
 
 export function elapsedLabel(startedAt: number, now: number): string {
   if (!Number.isFinite(startedAt) || !Number.isFinite(now)) return '00:00'
-  return formatDuration(now - startedAt)
+  return formatMinutesSeconds(now - startedAt)
 }
 
 export function nextJobView(

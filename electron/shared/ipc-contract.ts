@@ -7,16 +7,42 @@ import type {
   CalendarStatus,
   OccurrenceInput
 } from './calendar-contract'
+import type {
+  AudioChannels,
+  CaptureDeviceInfo,
+  CaptureDeviceList,
+  CaptureDeviceSelection,
+  CaptureMode,
+  RecordingLevels,
+  RecordingPhase,
+  RecordingRecoveryNotice,
+  RecoveredRecordingView
+} from './capture-contract'
 import type { CloudSetUploadInput, CloudUploadInput, CloudUploadResult } from './cloud-contract'
 import type { RecordingDestination } from './destination'
 import type { SearchHit, SearchScheduleInput, SearchSnapshot } from './search-contract'
 
-export type { RecordingDestination }
+export type {
+  AudioChannels,
+  CaptureDeviceInfo,
+  CaptureDeviceList,
+  CaptureDeviceSelection,
+  CaptureMode,
+  RecordingDestination,
+  RecordingLevels,
+  RecordingPhase,
+  RecordingRecoveryNotice,
+  RecoveredRecordingView
+}
 
 export const IPC = {
   recordingStart: 'recording:start',
   recordingStop: 'recording:stop',
   recordingStatus: 'recording:status',
+  recordingLevels: 'recording:levels',
+  recordingListDevices: 'recording:listDevices',
+  recordingStartProbe: 'recording:startProbe',
+  recordingStopProbe: 'recording:stopProbe',
   libraryList: 'library:list',
   libraryDetail: 'library:detail',
   librarySpeakers: 'library:speakers',
@@ -40,6 +66,7 @@ export const IPC = {
   settingsSetDestination: 'settings:setDestination',
   settingsSetAutoRecord: 'settings:setAutoRecord',
   settingsSetSilenceAutoStop: 'settings:setSilenceAutoStop',
+  settingsSetCaptureDevices: 'settings:setCaptureDevices',
   recordingChanged: 'recording:changed',
   recordingRecovered: 'recording:recovered',
   recordingGetRecovered: 'recording:getRecovered',
@@ -65,26 +92,12 @@ export const IPC = {
   updaterChanged: 'updater:changed'
 } as const
 
-export type CaptureMode = 'mix' | 'mic-only'
-
-export type RecordingPhase = 'idle' | 'recording' | 'stopping' | 'finalizing'
-
-export interface RecoveredRecordingView {
-  id: string
-  title: string
-  durationMs: number
-}
-
-export interface RecordingRecoveryNotice {
-  count: number
-  recordings: RecoveredRecordingView[]
-}
-
 export interface RecordingStatus {
   phase: RecordingPhase
   outPath: string | null
   startedAt: string | null
   captureMode: CaptureMode | null
+  audioChannels?: AudioChannels | null
   note: string | null
   /** User-facing error when a recording ends unexpectedly. */
   error: string | null
@@ -97,6 +110,7 @@ export interface RecordingStatus {
 export interface RecordingStartResult {
   outPath: string
   captureMode: CaptureMode
+  audioChannels?: AudioChannels
   note: string | null
 }
 
@@ -265,6 +279,7 @@ export interface SettingsStatus {
   autoRecord: boolean
   silenceAutoStop: boolean
   silenceAutoStopSeconds: number
+  capture: CaptureDeviceSelection
 }
 
 export interface SetModelInput {
@@ -298,9 +313,13 @@ export interface MeetrecApi {
     start: () => Promise<RecordingStartResult>
     stop: () => Promise<RecordingStopResult>
     status: () => Promise<RecordingStatus>
+    listDevices: () => Promise<CaptureDeviceList>
+    startProbe: (selection?: Partial<CaptureDeviceSelection>) => Promise<void>
+    stopProbe: () => Promise<void>
     recovered: () => Promise<RecordingRecoveryNotice | null>
     dismissRecovered: () => Promise<void>
     onChanged: (listener: (status: RecordingStatus) => void) => () => void
+    onLevels: (listener: (levels: RecordingLevels) => void) => () => void
     onRecovered: (listener: (notice: RecordingRecoveryNotice | null) => void) => () => void
   }
   calendar: {
@@ -348,6 +367,7 @@ export interface MeetrecApi {
     setDestination: (destination: RecordingDestination) => Promise<SettingsStatus>
     setAutoRecord: (enabled: boolean) => Promise<SettingsStatus>
     setSilenceAutoStop: (input: SilenceAutoStopInput) => Promise<SettingsStatus>
+    setCaptureDevices: (input: CaptureDeviceSelection) => Promise<SettingsStatus>
   }
   updater: {
     get: () => Promise<UpdateSnapshot>

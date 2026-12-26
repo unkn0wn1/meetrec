@@ -1,5 +1,6 @@
 import { app, BrowserWindow, powerMonitor, protocol, safeStorage, session } from 'electron'
 import { optimizer } from '@electron-toolkit/utils'
+import { stopAudioProbe } from '../capture'
 import type { CalendarService } from '../domains/calendar/service'
 import { removeUploadedCopies } from '../domains/cloud/remove'
 import { LibraryService } from '../domains/recording/library'
@@ -19,7 +20,7 @@ import {
 import { attachCalendar } from './calendar-runtime'
 import { showCalendarNotice } from './calendar-prompt'
 import { uploadIfEnabled } from './cloud-ipc'
-import { IPC, type RecordingRecoveryNotice } from '../shared/ipc-contract'
+import { IPC, type RecordingLevels, type RecordingRecoveryNotice } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
 import { registerLibraryProtocol } from './library-protocol'
 import { createOsLifecycleCoordinator, type OsLifecycleCoordinator } from './os-lifecycle'
@@ -82,7 +83,11 @@ function createWindow(): BrowserWindow {
     window.show()
   })
 
-  attachHideToTray(window)
+  attachHideToTray(window, {
+    onHide: () => {
+      void stopAudioProbe()
+    }
+  })
   attachWindowSecurity(window)
   attachSessionEndHandlers(window)
   loadRenderer(window)
@@ -140,6 +145,14 @@ app.whenReady().then(() => {
       }
     }
   }
+  const broadcastLevels = (levels: RecordingLevels): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.recordingLevels, levels)
+      }
+    }
+  }
+  controller.setOnLevels(broadcastLevels)
 
   let calendarService: CalendarService | null = null
   const library = new LibraryService(
@@ -155,13 +168,23 @@ app.whenReady().then(() => {
     },
     () => controller.recordingId()
   )
-  registerAppIpc(controller, library, settings, hooks, {
-    get: () => recoveryNotice,
-    dismiss: () => {
-      recoveryNotice = null
-      broadcastRecovery(null)
+  registerAppIpc(
+    controller,
+    library,
+    settings,
+    hooks,
+    {
+      get: () => recoveryNotice,
+      dismiss: () => {
+        recoveryNotice = null
+        broadcastRecovery(null)
+      }
+    },
+    {
+      onLevels: broadcastLevels,
+      readSavedDevices: async () => (await settings.status()).capture
     }
-  })
+  )
   const updater = new UpdateService({
     packaged: app.isPackaged,
     portable: isWindowsPortable(),
@@ -185,6 +208,7 @@ app.whenReady().then(() => {
       }
     },
     onCleanup: () => {
+      void stopAudioProbe()
       cancelUpdateCheck?.()
       stopCalendar?.()
       stopSearch?.()

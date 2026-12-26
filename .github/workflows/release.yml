@@ -35,6 +35,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Install Rust toolchain (Windows WASAPI sidecar)
+        if: matrix.os == 'windows-latest'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo (Windows WASAPI sidecar)
+        if: matrix.os == 'windows-latest'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/win-capture -> target
       - run: npm ci
       - name: Build installer
         if: matrix.os != 'windows-latest'

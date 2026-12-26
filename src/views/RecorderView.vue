@@ -1,20 +1,81 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
+import type { CaptureDeviceSelection } from '../../electron/shared/ipc-contract'
 import AppShell from '@/components/AppShell.vue'
-import { Button } from '@/components/ui/button'
+import RecordingBar from '@/components/RecordingBar.vue'
 import { useRecordingSessionStore } from '@/stores/recordingSession'
+import { useSettingsStore } from '@/stores/settings'
 
 const session = useRecordingSessionStore()
+const settings = useSettingsStore()
+
+let mounted = false
+
+async function startIdleProbe(selection?: CaptureDeviceSelection): Promise<void> {
+  if (!mounted || document.hidden) return
+  if (session.phase !== 'idle' || !session.captureSupported) return
+  await session.startProbe(
+    selection ?? {
+      micId: settings.captureMicId,
+      renderId: settings.captureRenderId
+    }
+  )
+}
+
+async function initRecorder(): Promise<void> {
+  await Promise.all([session.refresh(), settings.refresh()])
+  await session.refreshDevices()
+  await startIdleProbe()
+}
+
+async function onSelectDevices(selection: CaptureDeviceSelection): Promise<void> {
+  await settings.setCaptureDevices(selection)
+  await startIdleProbe(selection)
+}
+
+function onVisibilityChange(): void {
+  if (document.hidden) {
+    if (session.phase === 'idle') void session.stopProbe()
+    return
+  }
+  void startIdleProbe()
+}
+
+// Restart the idle probe cleanly whenever a recording finishes and returns to idle.
+watch(
+  () => session.phase,
+  (next, prev) => {
+    if (next === 'idle' && prev && prev !== 'idle') {
+      void startIdleProbe()
+    }
+  }
+)
 
 onMounted(() => {
-  void session.refresh()
+  mounted = true
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  void initRecorder()
+})
+
+onUnmounted(() => {
+  mounted = false
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  void session.stopProbe()
 })
 </script>
 
 <template>
   <AppShell title="Record">
-    <div class="flex w-full max-w-md flex-col gap-6">
-      <div class="flex justify-end">
+    <div class="flex w-full max-w-2xl flex-col gap-4">
+      <div class="flex items-center justify-between gap-3">
+        <p class="text-sm text-muted-foreground">
+          <template v-if="session.audioChannels === 'dual-track'">
+            Mic + system audio (dual-track)
+          </template>
+          <template v-else-if="session.captureMode === 'mix'">Mic + system audio</template>
+          <template v-else-if="session.captureMode === 'mic-only'">Microphone only</template>
+          <template v-else>Mic and system audio, saved locally as MP3</template>
+        </p>
         <p
           class="rounded-full border px-3 py-1 text-xs font-medium"
           :class="
@@ -36,53 +97,43 @@ onMounted(() => {
         </p>
       </div>
 
-      <section class="glass p-5">
-        <p class="font-mono text-4xl tabular-nums">{{ session.elapsedLabel }}</p>
-        <p class="mt-2 text-sm text-muted-foreground">
-          <template v-if="session.captureMode === 'mix'">Mic + system audio</template>
-          <template v-else-if="session.captureMode === 'mic-only'">Microphone only</template>
-          <template v-else>Mic and system monitor, saved locally as MP3</template>
-        </p>
-        <p
-          v-if="!session.captureSupported && session.unsupportedReason"
-          class="mt-3 text-sm text-amber-300"
-          role="status"
-        >
-          {{ session.unsupportedReason }}
-        </p>
-        <p
-          v-if="session.note"
-          class="mt-3 rounded-md border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-sm text-amber-300"
-          role="status"
-        >
-          {{ session.note }}
-        </p>
-        <p v-if="session.error" class="mt-3 text-sm text-destructive" role="alert">
-          {{ session.error }}
-        </p>
-      </section>
+      <RecordingBar
+        :elapsed-label="session.elapsedLabel"
+        :is-recording="session.isRecording"
+        :is-saving="session.isSaving"
+        :busy="session.busy"
+        :capture-supported="session.captureSupported"
+        :mic-rms="session.micRms"
+        :sys-rms="session.sysRms"
+        :mic-warning="session.micWarning"
+        :meeting-warning="session.meetingWarning"
+        :is-mic-only="session.captureMode === 'mic-only'"
+        :devices="session.devices"
+        :mic-id="settings.captureMicId"
+        :render-id="settings.captureRenderId"
+        @start="session.start()"
+        @stop="session.stop()"
+        @select-devices="onSelectDevices"
+        @picker-opened="session.refreshDevices()"
+      />
 
-      <div class="flex gap-3">
-        <Button
-          v-if="!session.isRecording && !session.isSaving"
-          size="lg"
-          class="flex-1"
-          :disabled="session.busy || !session.captureSupported"
-          @click="session.start()"
-        >
-          Start
-        </Button>
-        <Button
-          v-else
-          size="lg"
-          variant="destructive"
-          class="flex-1"
-          :disabled="session.busy || session.isSaving"
-          @click="session.stop()"
-        >
-          {{ session.isSaving ? 'Saving recording...' : 'Stop' }}
-        </Button>
-      </div>
+      <p
+        v-if="!session.captureSupported && session.unsupportedReason"
+        class="text-sm text-amber-300"
+        role="status"
+      >
+        {{ session.unsupportedReason }}
+      </p>
+      <p
+        v-if="session.note"
+        class="rounded-md border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-sm text-amber-300"
+        role="status"
+      >
+        {{ session.note }}
+      </p>
+      <p v-if="session.error" class="text-sm text-destructive" role="alert">
+        {{ session.error }}
+      </p>
 
       <p v-if="session.outPath" class="break-all text-xs text-muted-foreground">
         {{ session.outPath }}

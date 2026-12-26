@@ -242,6 +242,46 @@ describe('event-driven silencedetect watch', () => {
     watch.onEvent({ type: 'silence-start', atSec: 90, durationSec: null })
     expect(trips).toBe(1)
   })
+
+  it('drives silence auto-stop directly from live RMS levels when sidecar telemetry is active', () => {
+    let now = 20_000
+    const scheduled: { fn: () => void; delay: number; cancelled: boolean }[] = []
+    let trips = 0
+
+    const watch = createEventSilenceWatch({
+      startedAtMs: 0,
+      thresholdSeconds: 30,
+      now: () => now,
+      scheduleOnce: (fn, delay) => {
+        const entry = { fn, delay, cancelled: false }
+        scheduled.push(entry)
+        return () => {
+          entry.cancelled = true
+        }
+      },
+      onTrip: () => {
+        trips += 1
+      }
+    })
+
+    // Both channels silent -> starts silence timer
+    watch.onLevels({ micRms: 0.001, sysRms: 0.002, micPeak: 0.002, sysPeak: 0.003, writtenSec: 20 })
+    expect(watch.isSilent()).toBe(true)
+    expect(scheduled).toHaveLength(1)
+
+    // System audio audible -> cancels silence timer even if mic is muted
+    now = 25_000
+    watch.onLevels({ micRms: 0.001, sysRms: 0.08, micPeak: 0.002, sysPeak: 0.12, writtenSec: 25 })
+    expect(watch.isSilent()).toBe(false)
+    expect(scheduled[0]?.cancelled).toBe(true)
+
+    // Sustained silence on both channels trips once
+    now = 40_000
+    watch.onLevels({ micRms: 0, sysRms: 0, micPeak: 0, sysPeak: 0, writtenSec: 40 })
+    expect(watch.isSilent()).toBe(true)
+    scheduled.at(-1)?.fn()
+    expect(trips).toBe(1)
+  })
 })
 
 function pcmTone(frames: number, amplitude: number): Buffer {

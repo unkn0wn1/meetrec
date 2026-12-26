@@ -1,9 +1,13 @@
 import type { RecordingDestination } from '../../shared/destination'
-import type { ProviderId, ProviderRole, SettingsStatus } from '../../shared/ipc-contract'
+import type {
+  CaptureDeviceSelection,
+  ProviderId,
+  ProviderRole,
+  SettingsStatus
+} from '../../shared/ipc-contract'
 import {
   isProviderConfigured,
   providerGateHint,
-  resolveActiveAuth,
   type ActiveAuth,
   type StoredSecretsView
 } from '../providers/auth'
@@ -13,20 +17,16 @@ import { validateOpenAiApiKey } from '../providers/openai-ping'
 import { probeAi, probeVoice } from '../providers/probes'
 import { assertRole, isAllowedModel, providerDefinition } from '../providers/registry'
 import { validateXaiApiKey } from '../providers/xai-ping'
-import {
-  accessNeedsRefresh,
-  pollDeviceCode,
-  refreshAccessToken,
-  requestDeviceCode
-} from '../providers/xai-oauth'
+import { pollDeviceCode, requestDeviceCode } from '../providers/xai-oauth'
 import {
   buildSettingsSnapshot,
+  snapshotOauthFrom,
   type LiveEntry,
-  type ProbePair,
-  type SnapshotOauth
+  type ProbePair
 } from './card-snapshot'
 import { mergeListedModels } from './model-cache'
-import { OAuthSession, type PublicOAuthPending } from './oauth-session'
+import { OAuthSession } from './oauth-session'
+import { readProviderToken } from './provider-token'
 import type { SecretStore } from './secret-store'
 import { readAppSettings, writeAppSettings, type AppSettings } from './settings-file'
 
@@ -238,6 +238,14 @@ export class SettingsService {
     return this.snapshot()
   }
 
+  async setCaptureDevices(capture: CaptureDeviceSelection): Promise<SettingsStatus> {
+    const settings = await this.loadSettings()
+    if (settings.capture.micId === capture.micId && settings.capture.renderId === capture.renderId)
+      return this.snapshot()
+    await writeAppSettings(this.deps.userDataDir(), { ...settings, capture })
+    return this.snapshot()
+  }
+
   async readAuth(role: ProviderRole): Promise<ActiveAuth> {
     const settings = await this.loadSettings()
     const provider = role === 'voice' ? settings.voiceProviderId : settings.aiProviderId
@@ -251,13 +259,17 @@ export class SettingsService {
     this.requireProvider(provider)
     assertRole(provider, role)
     const settings = await this.loadSettings()
-    const next: AppSettings =
+    const next =
       role === 'voice'
         ? { ...settings, voiceProviderId: provider }
         : { ...settings, aiProviderId: provider }
     await writeAppSettings(this.deps.userDataDir(), next)
-    const configured = isProviderConfigured(provider, await this.secretView(), this.env())
-    if (configured && !this.live.has(provider)) await this.checkLive(provider)
+    if (
+      isProviderConfigured(provider, await this.secretView(), this.env()) &&
+      !this.live.has(provider)
+    ) {
+      await this.checkLive(provider)
+    }
     return this.snapshot()
   }
 
@@ -310,25 +322,15 @@ export class SettingsService {
     }
   }
 
-  private async tokenFor(provider: ProviderId): Promise<string | null> {
-    if (provider === 'xai-oauth') {
-      const tokens = await this.deps.secrets.readXaiOAuth()
-      if (!tokens) return null
-      if (!accessNeedsRefresh(tokens, this.now())) return tokens.accessToken
-      const refreshed = await refreshAccessToken({
-        tokens,
-        fetchImpl: this.deps.fetchImpl,
-        now: this.now()
-      })
-      await this.deps.secrets.writeXaiOAuth(refreshed)
-      return refreshed.accessToken
-    }
-    const auth = resolveActiveAuth({
+  private tokenFor(provider: ProviderId): Promise<string | null> {
+    return readProviderToken({
       provider,
-      secrets: await this.secretView(),
-      env: this.env()
+      secrets: this.deps.secrets,
+      secretView: () => this.secretView(),
+      env: this.env(),
+      now: this.now(),
+      fetchImpl: this.deps.fetchImpl
     })
-    return auth?.token ?? null
   }
 
   private async snapshot(): Promise<SettingsStatus> {
@@ -340,7 +342,7 @@ export class SettingsService {
       env: this.env(),
       live: Object.fromEntries(this.live) as Partial<Record<ProviderId, LiveEntry>>,
       probes: Object.fromEntries(this.probes) as Partial<Record<ProviderId, ProbePair>>,
-      oauth: oauthView(this.session.current(this.now()))
+      oauth: snapshotOauthFrom(this.session.current(this.now()))
     })
   }
 
@@ -380,15 +382,5 @@ export class SettingsService {
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
-  }
-}
-
-function oauthView(pending: PublicOAuthPending | null): SnapshotOauth {
-  return {
-    pending: Boolean(pending),
-    userCode: pending?.userCode ?? null,
-    verificationUrl: pending?.verificationUrl ?? null,
-    expiresAt: pending?.expiresAt ?? null,
-    intervalSec: pending?.intervalSec ?? null
   }
 }

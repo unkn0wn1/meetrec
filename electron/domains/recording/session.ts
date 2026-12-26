@@ -1,10 +1,47 @@
-import type { CaptureMode, RecordingPhase, RecordingStatus } from '../../shared/ipc-contract'
+import type {
+  AudioChannels,
+  CaptureMode,
+  RecordingLevels,
+  RecordingPhase,
+  RecordingStatus
+} from '../../shared/ipc-contract'
+
+export const ZERO_LEVELS: RecordingLevels = {
+  micRms: 0,
+  sysRms: 0,
+  micPeak: 0,
+  sysPeak: 0,
+  writtenSec: 0
+}
+
+export function createLevelsThrottle(
+  getListener: () => ((levels: RecordingLevels) => void) | null,
+  now: () => number,
+  intervalMs = 100
+): { emit(levels: RecordingLevels): void; reset(): void } {
+  let lastEmitMs = 0
+  return {
+    emit(levels: RecordingLevels): void {
+      const listener = getListener()
+      if (!listener) return
+      const nowMs = now()
+      if (nowMs - lastEmitMs < intervalMs) return
+      lastEmitMs = nowMs
+      listener(levels)
+    },
+    reset(): void {
+      lastEmitMs = 0
+      getListener()?.(ZERO_LEVELS)
+    }
+  }
+}
 
 export interface ActiveSession {
   id: string
   outPath: string
   startedAtMs: number
   captureMode: CaptureMode
+  audioChannels?: AudioChannels
   note: string | null
 }
 
@@ -40,6 +77,7 @@ export function statusFromSession(
     outPath: session.outPath,
     startedAt: new Date(session.startedAtMs).toISOString(),
     captureMode: session.captureMode,
+    ...(session.audioChannels ? { audioChannels: session.audioChannels } : {}),
     note: session.note,
     error,
     captureSupported: true,

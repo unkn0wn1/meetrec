@@ -43,7 +43,7 @@ Installer **releases** are tag-only (`.github/workflows/release.yml` on `v*` tag
 
 - Linux PipeWire path: Start → `userData/recordings/<id>/audio.wav` → Stop. Stop leaves a playable `audio.mp3`, no WAV, and `meta.json` with `paths.audio` of `audio.mp3`.
 - Library opens that folder. Transcribe writes `transcript.json`. Generate summary writes `summary.md` and sets `meta.topic`.
-- Windows (manual, not CI): the packaged app includes ffmpeg. For `npm run dev`, `ffmpeg` on PATH (`ffmpeg -version`) is enough. Enable Stereo Mix if the driver hid it (Sound → Recording → show disabled devices). Start, play system audio, speak, Stop. `audio.mp3` plays. `meta.json` `captureMode` is `mix`, or `mic-only` with the user-facing note (system audio unavailable, no TODO). The recorder shows that note while recording, and Recording detail still shows it after Stop. A calendar start that is mic-only also shows it on the prompt.
+- Windows (manual, not CI): the packaged app includes `resources/capture/meetrec-capture.exe` (native Rust WASAPI sidecar) and `resources/ffmpeg/ffmpeg.exe`. For `npm run dev`, build `native/win-capture` (`npm run build:win-capture`) or set `MEETREC_CAPTURE_PATH`, and keep `ffmpeg` on PATH (`ffmpeg -version`). Start, play system audio, speak, Stop. `audio.mp3` plays with `meta.json` `audioChannels: 'dual-track'` (`captureMode: 'mix'`), live `"You"` and `"Meeting"` meters move during capture, and Transcribe separates local `"You"` from remote speakers chronologically.
 - macOS capture stays a stub. The Record tab and calendar prompt must disable Start (and Auto-arm) and show `unsupportedReason` instead of throwing only after click. The phased plan is [mac-system-audio-plan.md](mac-system-audio-plan.md).
 
 ## Definition of done (feature)

@@ -1,4 +1,5 @@
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { listCaptureDevices, startAudioProbe, stopAudioProbe } from '../capture'
 import { parseLibraryDeleteOptions } from '../domains/recording/delete-options'
 import { calendarSummary, type RecordingCalendarLink } from '../domains/recording/meta'
 import type { LibraryService } from '../domains/recording/library'
@@ -7,13 +8,16 @@ import {
   stopRecording,
   type RecordingHooks
 } from '../domains/recording/stop-coordinator'
+import { sanitizeCaptureDeviceSelection } from '../domains/settings/capture-prefs'
 import type { SettingsService } from '../domains/settings/settings-service'
 import {
   IPC,
+  type CaptureDeviceSelection,
   type LibraryDetail,
   type LibraryJobKind,
   type LibraryJobProgress,
   type ProviderRole,
+  type RecordingLevels,
   type RecordingMetaView,
   type RecordingDestination,
   type RecordingRecoveryNotice,
@@ -29,16 +33,47 @@ export interface RecoveryNoticePort {
   dismiss: () => void
 }
 
+export interface CaptureProbePort {
+  onLevels?: (levels: RecordingLevels) => void
+  readSavedDevices?: () => Promise<CaptureDeviceSelection>
+}
+
 export function registerAppIpc(
   controller: RecordingController,
   library: LibraryService,
   settings: SettingsService,
   hooks: RecordingHooks = {},
-  recovery: RecoveryNoticePort = { get: () => null, dismiss: () => undefined }
+  recovery: RecoveryNoticePort = { get: () => null, dismiss: () => undefined },
+  probePort: CaptureProbePort = {}
 ): void {
   ipcMain.handle(IPC.recordingStart, () => controller.start())
   ipcMain.handle(IPC.recordingStop, () => stopRecording(controller, hooks))
   ipcMain.handle(IPC.recordingStatus, () => controller.status())
+  ipcMain.handle(IPC.recordingListDevices, () => listCaptureDevices())
+  ipcMain.handle(IPC.recordingStartProbe, async (_event, input: unknown) => {
+    if (controller.isActive()) return
+    const saved = (await probePort.readSavedDevices?.()) ?? { micId: null, renderId: null }
+    const selection = sanitizeCaptureDeviceSelection(input) ?? saved
+    let lastEmit = 0
+    await startAudioProbe({
+      micId: selection.micId,
+      renderId: selection.renderId,
+      isRecordingActive: () => controller.isActive(),
+      onLevels: (levels) => {
+        if (controller.isActive()) return
+        const now = Date.now()
+        if (now - lastEmit < 100) return
+        lastEmit = now
+        probePort.onLevels?.(levels)
+      }
+    })
+  })
+  ipcMain.handle(IPC.recordingStopProbe, async () => {
+    await stopAudioProbe()
+    if (!controller.isActive()) {
+      probePort.onLevels?.({ micRms: 0, sysRms: 0, micPeak: 0, sysPeak: 0, writtenSec: 0 })
+    }
+  })
   ipcMain.handle(IPC.recordingGetRecovered, () => recovery.get())
   ipcMain.handle(IPC.recordingDismissRecovered, () => {
     recovery.dismiss()
@@ -147,6 +182,11 @@ export function registerAppIpc(
     const parsed = parseSilenceAutoStop(input)
     if (!parsed) return Promise.reject(new Error('Choose a silence auto-stop setting.'))
     return settings.setSilenceAutoStop(parsed.enabled, parsed.seconds)
+  })
+  ipcMain.handle(IPC.settingsSetCaptureDevices, (_event, input: unknown) => {
+    const parsed = sanitizeCaptureDeviceSelection(input)
+    if (!parsed) return Promise.reject(new Error('Choose audio devices.'))
+    return settings.setCaptureDevices(parsed)
   })
 }
 

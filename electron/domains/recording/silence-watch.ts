@@ -1,11 +1,17 @@
 import { open, stat, type FileHandle } from 'node:fs/promises'
-import type { CaptureSilenceEvent } from '../../capture/types'
+import type { CaptureLevelsEvent, CaptureSilenceEvent } from '../../capture/types'
 
 /**
  * Int16 RMS below this counts as near-silence.
  * 500 is about -36 dBFS against full scale 32768.
  */
 export const SILENCE_RMS_FLOOR = 500
+
+/**
+ * Normalized float RMS floor (~ -45 dBFS) matching ffmpeg's `silencedetect=n=-45dB:d=2`.
+ * Used when live telemetry levels drive silence auto-stop (Windows WASAPI sidecar).
+ */
+export const LIVE_SILENCE_RMS_FLOOR = 0.0056
 
 /** One second of stereo pcm_s16le at 48 kHz. A mono file spans about two seconds in this window. */
 export const PCM_WINDOW_BYTES = 48_000 * 2 * 2
@@ -214,6 +220,7 @@ function defaultSchedule(fn: () => void, ms: number): () => void {
 
 export interface SilenceEventWatch extends SilenceWatch {
   onEvent(event: CaptureSilenceEvent): void
+  onLevels(levels: CaptureLevelsEvent): void
   isSilent(): boolean
 }
 
@@ -284,6 +291,15 @@ export function createEventSilenceWatch(input: {
         watch.clear()
         input.onTrip()
       }, delayMs)
+    },
+    onLevels(levels: CaptureLevelsEvent): void {
+      if (cleared) return
+      const combined = Math.max(levels.micRms, levels.sysRms)
+      if (combined >= LIVE_SILENCE_RMS_FLOOR) {
+        watch.onEvent({ type: 'silence-end', atSec: levels.writtenSec, durationSec: null })
+      } else {
+        watch.onEvent({ type: 'silence-start', atSec: levels.writtenSec, durationSec: null })
+      }
     },
     isSilent(): boolean {
       return silent

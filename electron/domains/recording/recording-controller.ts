@@ -2,11 +2,14 @@ import { mkdir } from 'node:fs/promises'
 import type {
   AudioCapture,
   CaptureExitEvent,
+  CaptureLevelsEvent,
   CaptureSilenceEvent,
   CaptureSupport
 } from '../../capture'
 import { buildRecordingFolder } from '../../capture/paths'
 import type {
+  CaptureDeviceSelection,
+  RecordingLevels,
   RecordingPhase,
   RecordingStartResult,
   RecordingStatus,
@@ -21,7 +24,12 @@ import {
 } from './finalize-recording'
 import { recordingLayout } from './layout'
 import type { RecordingCalendarLink, RecordingMeta } from './meta'
-import { statusFromSession, withCaptureSupport, type ActiveSession } from './session'
+import {
+  createLevelsThrottle,
+  statusFromSession,
+  withCaptureSupport,
+  type ActiveSession
+} from './session'
 import {
   SESSION_HEARTBEAT_INTERVAL_MS,
   startSessionHeartbeat,
@@ -42,6 +50,9 @@ export interface RecordingControllerDeps {
   captureSupport: () => CaptureSupport
   assertCaptureSupported: () => void
   readSilencePolicy: () => { enabled: boolean; seconds: number }
+  readCaptureDevices?: () => CaptureDeviceSelection
+  beforeStart?: () => Promise<void>
+  levelsThrottleMs?: number
   encodeMp3?: (wavPath: string, mp3Path: string) => Promise<void>
   finalizeSegments?: FinalizeSegmentsFn
   probeDurationMs?: (mp3Path: string) => Promise<number | null>
@@ -71,13 +82,25 @@ export class RecordingController {
   private finalizingId: string | null = null
   private lastError: string | null = null
   private onChange: ((status: RecordingStatus) => void) | null = null
+  private onLevels: ((levels: RecordingLevels) => void) | null = null
   private onUnexpectedStop: ((event: UnexpectedStopEvent) => void) | null = null
   private silenceStop: (() => void) | null = null
+  private readonly levels: { emit(levels: RecordingLevels): void; reset(): void }
 
-  constructor(private readonly deps: RecordingControllerDeps) {}
+  constructor(private readonly deps: RecordingControllerDeps) {
+    this.levels = createLevelsThrottle(
+      () => this.onLevels,
+      () => this.now(),
+      deps.levelsThrottleMs ?? 100
+    )
+  }
 
   setOnChange(listener: (status: RecordingStatus) => void): void {
     this.onChange = listener
+  }
+
+  setOnLevels(listener: (levels: RecordingLevels) => void): void {
+    this.onLevels = listener
   }
 
   setOnUnexpectedStop(listener: (event: UnexpectedStopEvent) => void): void {
@@ -148,6 +171,7 @@ export class RecordingController {
     if (!running) return Promise.reject(new Error('Not recording.'))
     this.active = null
     running.silence?.clear()
+    this.levels.reset()
     this.finalizingId = running.session.id
     this.stopPhase = 'stopping'
     this.lastError = null
@@ -180,28 +204,43 @@ export class RecordingController {
     capture: AudioCapture,
     input?: { title?: string | null; calendar?: RecordingCalendarLink | null }
   ): Promise<RecordingStartResult> {
+    await this.deps.beforeStart?.()
     await mkdir(folder.segmentsDir, { recursive: true })
     const startedAtMs = Date.parse(startedAt)
     const silence = this.createSilenceWatch(folder.id, startedAtMs)
+    const devices = this.deps.readCaptureDevices?.() ?? { micId: null, renderId: null }
+    let useLevelSilence = false
 
     let started
     try {
       started = await capture.start({
         outPath: folder.segmentPatternPath,
-        onSilenceEvent: (event: CaptureSilenceEvent) => silence?.onEvent(event),
+        micId: devices.micId,
+        renderId: devices.renderId,
+        onSilenceEvent: (event: CaptureSilenceEvent) => {
+          if (!useLevelSilence) silence?.onEvent(event)
+        },
+        onLevels: (levels: CaptureLevelsEvent) => {
+          if (useLevelSilence) silence?.onLevels(levels)
+          this.levels.emit(levels)
+        },
         onUnexpectedExit: (event) => this.handleUnexpectedExit(folder.id, event)
       })
     } catch (error) {
       silence?.clear()
       throw error
     }
+    useLevelSilence = started.silenceSource === 'levels'
 
+    const audioChannels =
+      started.audioChannels ?? (started.captureMode === 'mic-only' ? 'mic-only' : 'mix')
     const layout = recordingLayout(root, folder.id)
     const session: ActiveSession = {
       id: folder.id,
       outPath: layout.audioPath,
       startedAtMs,
       captureMode: started.captureMode,
+      audioChannels,
       note: started.note
     }
 
@@ -213,6 +252,7 @@ export class RecordingController {
         startedAt,
         segmentsDir: folder.segmentsDir,
         captureMode: started.captureMode,
+        audioChannels,
         note: started.note,
         pid: started.pid ?? null,
         title: input?.title ?? null,
@@ -249,6 +289,7 @@ export class RecordingController {
     return {
       outPath: layout.audioPath,
       captureMode: started.captureMode,
+      audioChannels,
       note: started.note
     }
   }
@@ -284,6 +325,7 @@ export class RecordingController {
     const running = this.active
     this.active = null
     running.silence?.clear()
+    this.levels.reset()
     this.beginSalvage(running.session, event, running.heartbeat)
   }
 
@@ -323,13 +365,8 @@ export class RecordingController {
   }
 
   private finalizeDeps(recordingsDir: string) {
-    return {
-      recordingsDir,
-      encodeMp3: this.deps.encodeMp3,
-      finalizeSegments: this.deps.finalizeSegments,
-      probeDurationMs: this.deps.probeDurationMs,
-      writeMeta: this.deps.writeMeta
-    }
+    const { encodeMp3, finalizeSegments, probeDurationMs, writeMeta } = this.deps
+    return { recordingsDir, encodeMp3, finalizeSegments, probeDurationMs, writeMeta }
   }
 
   private createSilenceWatch(sessionId: string, startedAtMs: number): SilenceEventWatch | null {
