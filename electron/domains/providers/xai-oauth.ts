@@ -7,6 +7,7 @@ import {
   XAI_REFRESH_SKEW_MS
 } from './xai-oauth-constants'
 import type { OAuthTokenSet } from '../settings/secret-codec'
+import { OAUTH_TIMEOUT_MS, fetchWithRetry } from './http-retry'
 
 export interface DeviceCodeStart {
   deviceCode: string
@@ -116,12 +117,15 @@ export async function requestDeviceCode(input: {
   fetchImpl?: typeof fetch
   now?: number
 }): Promise<DeviceCodeStart> {
-  const fetchImpl = input.fetchImpl ?? fetch
-  const response = await fetchImpl(XAI_OAUTH_DEVICE_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: deviceCodeBody()
-  })
+  const response = await fetchWithRetry(
+    XAI_OAUTH_DEVICE_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: deviceCodeBody()
+    },
+    { fetchImpl: input.fetchImpl, timeoutMs: OAUTH_TIMEOUT_MS }
+  )
   const payload = await readJson(response)
   const start = parseDeviceStart(payload, input.now ?? Date.now())
   if (!response.ok || !start) {
@@ -136,12 +140,15 @@ export async function pollDeviceCode(input: {
   fetchImpl?: typeof fetch
   now?: number
 }): Promise<DevicePoll> {
-  const fetchImpl = input.fetchImpl ?? fetch
-  const response = await fetchImpl(XAI_OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: tokenPollBody(input.deviceCode)
-  })
+  const response = await fetchWithRetry(
+    XAI_OAUTH_TOKEN_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: tokenPollBody(input.deviceCode)
+    },
+    { fetchImpl: input.fetchImpl, timeoutMs: OAUTH_TIMEOUT_MS }
+  )
   const payload = await readJson(response)
   if (response.ok) {
     const tokens = parseTokenResponse(payload, input.now ?? Date.now(), true)
@@ -156,12 +163,15 @@ export async function refreshAccessToken(input: {
   fetchImpl?: typeof fetch
   now?: number
 }): Promise<OAuthTokenSet> {
-  const fetchImpl = input.fetchImpl ?? fetch
-  const response = await fetchImpl(XAI_OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: refreshBody(input.tokens.refreshToken)
-  })
+  const response = await fetchWithRetry(
+    XAI_OAUTH_TOKEN_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: refreshBody(input.tokens.refreshToken)
+    },
+    { fetchImpl: input.fetchImpl, timeoutMs: OAUTH_TIMEOUT_MS }
+  )
   const payload = await readJson(response)
   const next = parseTokenResponse(payload, input.now ?? Date.now())
   if (!response.ok || !next) {

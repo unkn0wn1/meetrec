@@ -176,6 +176,41 @@ describe('SettingsService model catalog', () => {
     expect(calls).toContain(`POST ${XAI_CHAT_URL}`)
   })
 
+  it('never flips an already-configured provider to bad on a transient offline blip', async () => {
+    const dir = tempDir()
+    let failOffline = false
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      if (failOffline) throw new TypeError('network unreachable')
+      if (String(input) === OPENAI_MODELS_URL) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    }) as typeof fetch
+
+    const service = createService(dir, fetchImpl, () => 1_700_000_000_000)
+    const saved = await service.setOpenAiKey('oa-valid-key')
+    expect(saved.cards.find((card) => card.id === 'openai')?.live).toBe('ok')
+
+    // Simulate transient offline blip during validate: provider must stay 'ok' (not 'bad').
+    failOffline = true
+    const duringBlip = await service.validate()
+    expect(duringBlip.cards.find((card) => card.id === 'openai')?.live).toBe('ok')
+
+    // A fresh service starting offline also must not mark a configured provider 'bad'.
+    const freshOffline = createService(dir, fetchImpl, () => 1_700_000_000_000)
+    const offlineStatus = await freshOffline.validate()
+    expect(offlineStatus.cards.find((card) => card.id === 'openai')?.live).toBe('unknown')
+
+    // A real 401 auth rejection still marks the provider 'bad'.
+    const rejected = createService(
+      dir,
+      (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
+      () => 1_700_000_000_000
+    )
+    const badStatus = await rejected.validate()
+    expect(badStatus.cards.find((card) => card.id === 'openai')?.live).toBe('bad')
+  })
+
   it('stores silence auto-stop and clamps the threshold', async () => {
     const dir = tempDir()
     const service = createService(dir, routedFetch({}, []), () => 0)

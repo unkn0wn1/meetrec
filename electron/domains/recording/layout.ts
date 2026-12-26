@@ -9,6 +9,7 @@ export const SEGMENT_PATTERN = 'seg-%05d.mp3'
 export const SESSION_JOURNAL_FILE = 'session.json'
 export const META_FILE = 'meta.json'
 export const TRANSCRIPT_FILE = 'transcript.json'
+export const STT_CHECKPOINT_FILE = 'stt-checkpoint.json'
 export const SUMMARY_FILE = 'summary.md'
 
 export interface RecordingLayout {
@@ -25,6 +26,7 @@ export interface RecordingLayout {
   sessionPath: string
   metaPath: string
   transcriptPath: string
+  sttCheckpointPath: string
   summaryPath: string
 }
 
@@ -40,6 +42,7 @@ export function recordingLayout(recordingsDir: string, id: string): RecordingLay
     sessionPath: join(dir, SESSION_JOURNAL_FILE),
     metaPath: join(dir, META_FILE),
     transcriptPath: join(dir, TRANSCRIPT_FILE),
+    sttCheckpointPath: join(dir, STT_CHECKPOINT_FILE),
     summaryPath: join(dir, SUMMARY_FILE)
   }
 }

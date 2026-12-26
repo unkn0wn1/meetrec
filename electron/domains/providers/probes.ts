@@ -1,5 +1,7 @@
 import type { ProviderRole, RoleProbe } from '../../shared/ipc-contract'
+import { PROBE_TIMEOUT_MS, fetchWithRetry } from './http-retry'
 import { OPENAI_CHAT_URL, OPENAI_STT_URL, XAI_CHAT_URL, XAI_STT_URL } from './models'
+import { openAiChatRequestBody } from './openai-chat'
 import { silentWavBytes } from './probe-sample'
 import type { ProviderFamily } from './registry'
 
@@ -26,7 +28,7 @@ export async function probeVoice(input: RoleProbeInput): Promise<RoleProbe> {
     token,
     label: 'Voice',
     fetchImpl: input.fetchImpl,
-    body: voiceBody(input.model),
+    buildBody: () => voiceBody(input.model),
     accept: (status) => status === 200
   })
 }
@@ -36,17 +38,17 @@ export async function probeAi(input: RoleProbeInput): Promise<RoleProbe> {
   const token = input.token?.trim() ?? ''
   if (!token) return { state: 'fail', message: input.missingMessage }
   const url = input.family === 'openai' ? OPENAI_CHAT_URL : XAI_CHAT_URL
+  const messages = [{ role: 'user' as const, content: 'ping' }]
+  const json =
+    input.family === 'openai'
+      ? openAiChatRequestBody(input.model, messages, { temperature: 0, maxTokens: 1 })
+      : { model: input.model, temperature: 0, max_tokens: 1, messages }
   return postProbe({
     url,
     token,
     label: 'AI',
     fetchImpl: input.fetchImpl,
-    json: {
-      model: input.model,
-      temperature: 0,
-      max_tokens: 1,
-      messages: [{ role: 'user', content: 'ping' }]
-    },
+    json,
     accept: (status) => status === 200
   })
 }
@@ -72,19 +74,24 @@ async function postProbe(input: {
   token: string
   label: 'Voice' | 'AI'
   fetchImpl?: typeof fetch
-  body?: FormData
+  buildBody?: () => FormData
   json?: unknown
   accept: (status: number, body: string) => boolean
 }): Promise<RoleProbe> {
-  const fetchImpl = input.fetchImpl ?? fetch
   try {
-    const response = await fetchImpl(input.url, {
-      method: 'POST',
-      headers: input.json
-        ? { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' }
-        : { Authorization: `Bearer ${input.token}` },
-      body: input.json ? JSON.stringify(input.json) : input.body
-    })
+    const response = await fetchWithRetry(
+      input.url,
+      (): RequestInit => {
+        const headers: Record<string, string> = { Authorization: `Bearer ${input.token}` }
+        if (input.json) headers['Content-Type'] = 'application/json'
+        return {
+          method: 'POST',
+          headers,
+          body: input.json ? JSON.stringify(input.json) : input.buildBody?.()
+        }
+      },
+      { fetchImpl: input.fetchImpl, timeoutMs: PROBE_TIMEOUT_MS }
+    )
     const raw = await response.text()
     if (input.accept(response.status, raw)) {
       return { state: 'pass', message: `${input.label} check passed.` }

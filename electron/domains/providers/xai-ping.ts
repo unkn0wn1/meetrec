@@ -1,3 +1,4 @@
+import { PROBE_TIMEOUT_MS, fetchWithRetry, isRetryableStatus } from './http-retry'
 import { XAI_STT_URL } from './models'
 
 export const PING_STT_URL = XAI_STT_URL
@@ -5,6 +6,8 @@ export const PING_STT_URL = XAI_STT_URL
 export interface XaiValidation {
   ok: boolean
   message: string
+  /** True when the failure was a network/timeout or temporary 429/5xx blip, not bad credentials. */
+  transient?: boolean
 }
 
 export async function validateXaiApiKey(input: {
@@ -15,22 +18,30 @@ export async function validateXaiApiKey(input: {
   if (!key) {
     return { ok: false, message: 'No xAI credentials are configured.' }
   }
-  const fetchImpl = input.fetchImpl ?? fetch
   try {
-    const response = await fetchImpl(PING_STT_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}` }
-    })
+    const response = await fetchWithRetry(
+      PING_STT_URL,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}` }
+      },
+      { fetchImpl: input.fetchImpl, timeoutMs: PROBE_TIMEOUT_MS }
+    )
     const body = await response.text()
     if (response.ok || acceptedWithoutFile(response.status, body)) {
       return { ok: true, message: 'xAI accepted the credentials.' }
     }
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+    if (response.status === 401 || response.status === 403) {
       return { ok: false, message: 'xAI rejected the credentials.' }
     }
-    return { ok: false, message: `xAI credential check failed (${response.status}).` }
+    const transient = isRetryableStatus(response.status) || response.status >= 500
+    return { ok: false, message: `xAI credential check failed (${response.status}).`, transient }
   } catch {
-    return { ok: false, message: 'Could not reach api.x.ai to check the credentials.' }
+    return {
+      ok: false,
+      message: 'Could not reach api.x.ai to check the credentials.',
+      transient: true
+    }
   }
 }
 

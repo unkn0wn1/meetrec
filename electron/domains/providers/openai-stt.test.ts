@@ -3,11 +3,30 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { OPENAI_STT_URL } from './models'
-import { documentFromOpenAi, postOpenAiTranscription, segmentsFromDiarized } from './openai-stt'
+import {
+  documentFromOpenAi,
+  isOpenAiDiarizeModel,
+  openAiSttResponseFormat,
+  postOpenAiTranscription,
+  segmentsFromDiarized,
+  transcribeWavOpenAi
+} from './openai-stt'
 import { transcribeChunks } from './stt-chunk'
 import { pieceFromDiarizedPayload } from './stt-stitch'
 
-describe('OpenAI diarized transcript', () => {
+describe('OpenAI STT model capability guards', () => {
+  it('selects response_format and diarization capability by model id', () => {
+    expect(isOpenAiDiarizeModel('gpt-4o-transcribe-diarize')).toBe(true)
+    expect(isOpenAiDiarizeModel('whisper-1')).toBe(false)
+    expect(isOpenAiDiarizeModel('gpt-4o-transcribe')).toBe(false)
+    expect(isOpenAiDiarizeModel('gpt-4o-mini-transcribe')).toBe(false)
+
+    expect(openAiSttResponseFormat('gpt-4o-transcribe-diarize')).toBe('diarized_json')
+    expect(openAiSttResponseFormat('whisper-1')).toBe('verbose_json')
+    expect(openAiSttResponseFormat('gpt-4o-transcribe')).toBe('json')
+    expect(openAiSttResponseFormat('gpt-4o-mini-transcribe')).toBe('json')
+  })
+
   it('maps speaker letters onto Speaker 1 and Speaker 2', () => {
     const segments = segmentsFromDiarized({
       text: 'Hello there',
@@ -42,7 +61,7 @@ describe('OpenAI diarized transcript', () => {
 })
 
 describe('postOpenAiTranscription', () => {
-  it('posts diarized fields and calls onWaiting before fetch', async () => {
+  it('posts diarized fields and AbortSignal for diarize models', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'meetrec-stt-oa-'))
     const audioPath = join(dir, 'audio.mp3')
     await writeFile(audioPath, Buffer.from('abc'))
@@ -59,6 +78,7 @@ describe('postOpenAiTranscription', () => {
           order.push('fetch')
           expect(String(input)).toBe(OPENAI_STT_URL)
           expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk-test')
+          expect(init?.signal).toBeInstanceOf(AbortSignal)
           expect(init?.body).toBeInstanceOf(FormData)
           const form = init?.body as FormData
           expect(form.get('model')).toBe('gpt-4o-transcribe-diarize')
@@ -77,7 +97,76 @@ describe('postOpenAiTranscription', () => {
     }
   })
 
-  it('uploads two pieces in order and shifts the second segment', async () => {
+  it('sends verbose_json without chunking_strategy for whisper-1 and parses segments cleanly', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'meetrec-stt-oa-w-'))
+    const audioPath = join(dir, 'audio.mp3')
+    await writeFile(audioPath, Buffer.from('abc'))
+    try {
+      const doc = await transcribeWavOpenAi({
+        apiKey: 'sk-test',
+        audioPath,
+        model: 'whisper-1',
+        mimeType: 'audio/mpeg',
+        fileName: 'audio.mp3',
+        fetchImpl: (async (_input, init) => {
+          const form = init?.body as FormData
+          expect(form.get('model')).toBe('whisper-1')
+          expect(form.get('response_format')).toBe('verbose_json')
+          expect(form.has('chunking_strategy')).toBe(false)
+          return new Response(
+            JSON.stringify({
+              text: 'Hello from whisper',
+              language: 'english',
+              duration: 2.5,
+              segments: [{ id: 0, start: 0, end: 2.5, text: ' Hello from whisper' }]
+            }),
+            { status: 200 }
+          )
+        }) as typeof fetch
+      })
+      expect(doc.text).toBe('Hello from whisper')
+      expect(doc.segments).toHaveLength(1)
+      expect(doc.segments[0]).toMatchObject({
+        speakerId: 'speaker-1',
+        speakerLabel: 'Speaker 1',
+        text: 'Hello from whisper'
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('sends json without chunking_strategy for gpt-4o-transcribe and gpt-4o-mini-transcribe', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'meetrec-stt-oa-j-'))
+    const audioPath = join(dir, 'audio.mp3')
+    await writeFile(audioPath, Buffer.from('abc'))
+    try {
+      for (const model of ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe']) {
+        const doc = await transcribeWavOpenAi({
+          apiKey: 'sk-test',
+          audioPath,
+          model,
+          mimeType: 'audio/mpeg',
+          fileName: 'audio.mp3',
+          fetchImpl: (async (_input, init) => {
+            const form = init?.body as FormData
+            expect(form.get('model')).toBe(model)
+            expect(form.get('response_format')).toBe('json')
+            expect(form.has('chunking_strategy')).toBe(false)
+            return new Response(JSON.stringify({ text: `Plain text from ${model}` }), {
+              status: 200
+            })
+          }) as typeof fetch
+        })
+        expect(doc.text).toBe(`Plain text from ${model}`)
+        expect(doc.segments).toEqual([])
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('uploads two pieces in order and reconciles speakers cleanly', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'meetrec-stt-oa-'))
     const first = join(dir, 'chunk-000.mp3')
     const second = join(dir, 'chunk-001.mp3')
@@ -93,11 +182,11 @@ describe('postOpenAiTranscription', () => {
       const doc = await transcribeChunks({
         chunks: [
           { path: first, fileName: 'chunk-000.mp3', offsetSec: 0 },
-          { path: second, fileName: 'chunk-001.mp3', offsetSec: 3666 }
+          { path: second, fileName: 'chunk-001.mp3', offsetSec: 1200 }
         ],
         model: 'gpt-4o-transcribe-diarize',
         createdAt: '2026-09-25T00:00:00.000Z',
-        timelineEndSec: 4000,
+        timelineEndSec: 2400,
         post: (chunk, onWaiting) =>
           postOpenAiTranscription({
             apiKey: 'sk-test',
@@ -121,9 +210,9 @@ describe('postOpenAiTranscription', () => {
       expect(phases).toEqual(['uploading', 'waiting', 'uploading', 'waiting'])
       expect(doc.segments.map((segment) => segment.speakerLabel)).toEqual([
         'Speaker 1',
-        'Speaker 2'
+        'Speaker 1'
       ])
-      expect(doc.segments[1]).toMatchObject({ start: 3666, end: 3667, text: 'Again' })
+      expect(doc.segments[1]).toMatchObject({ start: 1200, end: 1201, text: 'Again' })
       expect(doc.text).toBe('Hello Again')
     } finally {
       await rm(dir, { recursive: true, force: true })

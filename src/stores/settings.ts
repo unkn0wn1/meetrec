@@ -76,8 +76,14 @@ export const useSettingsStore = defineStore('settings', () => {
     if (busy()) return
     loading.value = true
     try {
-      applyStatus(await useMeetrec().settings.get())
-      applyStatus(await useMeetrec().settings.validate())
+      const current = await useMeetrec().settings.get()
+      applyStatus(current)
+      const needsValidation = current.cards.some(
+        (card) => card.configured && card.live === 'unknown'
+      )
+      if (needsValidation) {
+        applyStatus(await useMeetrec().settings.validate())
+      }
     } catch (caught) {
       error.value = messageFrom(caught)
     } finally {
