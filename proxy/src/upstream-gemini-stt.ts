@@ -9,13 +9,14 @@ import {
 } from './upstream-common.js'
 import {
   deleteGeminiFile,
-  isAllowedGeminiUrl,
+  isSameOriginGeminiUrl,
   uploadGeminiFileResumable
 } from './upstream-gemini-files.js'
 import {
   extractGeminiCandidateText,
   geminiInvalidJsonError,
-  geminiInvalidModelError
+  geminiInvalidModelError,
+  geminiRedirectError
 } from './upstream-gemini.js'
 
 export const GEMINI_INLINE_MAX_BYTES = 14 * 1024 * 1024
@@ -87,7 +88,13 @@ export async function forwardGeminiTranscription(
   }
 
   try {
-    if (!isAllowedGeminiUrl(uploaded.fileUri, input.config.allowInsecureHttp)) {
+    if (
+      !isSameOriginGeminiUrl(
+        uploaded.fileUri,
+        input.config.voice.baseUrl,
+        input.config.allowInsecureHttp
+      )
+    ) {
       return geminiInvalidJsonError(
         'Upstream speech-to-text file upload returned an invalid file URI.'
       )
@@ -159,10 +166,16 @@ async function executeGeminiSttGenerate(
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(body),
+      redirect: 'error',
       signal: AbortSignal.timeout(STT_TIMEOUT_MS)
     })
   } catch (err) {
     return upstreamNetworkError(err)
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {})
+    return geminiRedirectError()
   }
 
   const raw = await response.text()

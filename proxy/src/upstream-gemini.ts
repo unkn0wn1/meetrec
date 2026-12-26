@@ -32,10 +32,16 @@ export async function forwardGeminiChatCompletion(
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(mapped.body),
+      redirect: 'error',
       signal: AbortSignal.timeout(CHAT_TIMEOUT_MS)
     })
   } catch (err) {
     return upstreamNetworkError(err)
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {})
+    return geminiRedirectError()
   }
 
   const raw = await response.text()
@@ -87,6 +93,18 @@ export function geminiInvalidJsonError(message: string): UpstreamResult {
     body: {
       error: {
         message,
+        type: 'api_error'
+      }
+    }
+  }
+}
+
+export function geminiRedirectError(): UpstreamResult {
+  return {
+    status: 502,
+    body: {
+      error: {
+        message: 'Upstream AI provider returned an unexpected redirect.',
         type: 'api_error'
       }
     }

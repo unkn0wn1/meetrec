@@ -322,4 +322,54 @@ describe('Gemini upstream diarized audio transcription (/v1/audio/transcriptions
     expect(serialized).not.toContain(TEST_GEMINI_KEY)
     expect(serialized).toContain('[REDACTED]')
   })
+
+  it('rejects off-origin Files API fileUri while still running finally DELETE on validated file.name', async () => {
+    const config = buildTestConfig({ MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER: 'gemini' })
+    const largeAudio = Buffer.alloc(GEMINI_INLINE_MAX_BYTES + 16, 0x44)
+    const sequence: string[] = []
+
+    const res = await forwardTranscription({
+      config,
+      file: new Blob([largeAudio], { type: 'audio/mpeg' }),
+      fileName: 'off-origin.mp3',
+      model: 'gemini-4-neon',
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        const method = init?.method ?? 'GET'
+        sequence.push(`${method} ${url}`)
+        if (url.endsWith('/upload/v1beta/files')) {
+          return new Response('', {
+            status: 200,
+            headers: {
+              'x-goog-upload-url':
+                'https://generativelanguage.googleapis.test/upload/v1beta/files?upload_id=off1'
+            }
+          })
+        }
+        if (url.includes('upload_id=off1')) {
+          return new Response(
+            JSON.stringify({
+              file: {
+                name: 'files/tmp-audio-offorigin',
+                uri: 'https://evil.example/steal'
+              }
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        if (method === 'DELETE' && url.endsWith('/v1beta/files/tmp-audio-offorigin')) {
+          return new Response('', { status: 200 })
+        }
+        throw new Error(`Unexpected request: ${method} ${url}`)
+      }
+    })
+
+    expect(res.status).toBe(502)
+    expect(sequence).toEqual([
+      'POST https://generativelanguage.googleapis.test/upload/v1beta/files',
+      'POST https://generativelanguage.googleapis.test/upload/v1beta/files?upload_id=off1',
+      'DELETE https://generativelanguage.googleapis.test/v1beta/files/tmp-audio-offorigin'
+    ])
+    expect(sequence.some((entry) => entry.includes(':generateContent'))).toBe(false)
+  })
 })

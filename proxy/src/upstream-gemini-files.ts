@@ -5,7 +5,7 @@ import {
   upstreamNetworkError,
   type UpstreamResult
 } from './upstream-common.js'
-import { geminiInvalidJsonError } from './upstream-gemini.js'
+import { geminiInvalidJsonError, geminiRedirectError } from './upstream-gemini.js'
 
 const GEMINI_FILE_DELETE_TIMEOUT_MS = 10_000
 export const GEMINI_FILE_NAME_RE = /^files\/[A-Za-z0-9._-]+$/
@@ -35,10 +35,16 @@ export async function uploadGeminiFileResumable(input: {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ file: { display_name: 'audio' } }),
+      redirect: 'error',
       signal: AbortSignal.timeout(STT_TIMEOUT_MS)
     })
   } catch (err) {
     return { ok: false, error: upstreamNetworkError(err) }
+  }
+
+  if (startRes.status >= 300 && startRes.status < 400) {
+    void startRes.body?.cancel().catch(() => {})
+    return { ok: false, error: geminiRedirectError() }
   }
 
   if (!startRes.ok) {
@@ -49,7 +55,7 @@ export async function uploadGeminiFileResumable(input: {
   }
 
   const uploadUrl = startRes.headers.get('x-goog-upload-url')?.trim() ?? ''
-  if (!isSameOriginAllowedUrl(uploadUrl, input.baseUrl, input.allowInsecureHttp)) {
+  if (!isSameOriginGeminiUrl(uploadUrl, input.baseUrl, input.allowInsecureHttp)) {
     return {
       ok: false,
       error: geminiInvalidJsonError(
@@ -70,10 +76,16 @@ export async function uploadGeminiFileResumable(input: {
         'Content-Type': input.mimeType
       },
       body: new Uint8Array(input.audioBuffer),
+      redirect: 'error',
       signal: AbortSignal.timeout(STT_TIMEOUT_MS)
     })
   } catch (err) {
     return { ok: false, error: upstreamNetworkError(err) }
+  }
+
+  if (uploadRes.status >= 300 && uploadRes.status < 400) {
+    void uploadRes.body?.cancel().catch(() => {})
+    return { ok: false, error: geminiRedirectError() }
   }
 
   const raw = await uploadRes.text()
@@ -117,11 +129,13 @@ export async function deleteGeminiFile(
 ): Promise<void> {
   if (!GEMINI_FILE_NAME_RE.test(fileName)) return
   try {
-    await fetchImpl(`${baseUrl}/v1beta/${fileName}`, {
+    const res = await fetchImpl(`${baseUrl}/v1beta/${fileName}`, {
       method: 'DELETE',
       headers: { 'x-goog-api-key': apiKey },
+      redirect: 'error',
       signal: AbortSignal.timeout(GEMINI_FILE_DELETE_TIMEOUT_MS)
     })
+    void res.body?.cancel().catch(() => {})
   } catch {
     // Cleanup is best-effort; never mask the primary transcription result or error.
   }
@@ -138,7 +152,11 @@ export function isAllowedGeminiUrl(raw: string, allowInsecureHttp: boolean): boo
   }
 }
 
-function isSameOriginAllowedUrl(raw: string, baseUrl: string, allowInsecureHttp: boolean): boolean {
+export function isSameOriginGeminiUrl(
+  raw: string,
+  baseUrl: string,
+  allowInsecureHttp: boolean
+): boolean {
   if (!isAllowedGeminiUrl(raw, allowInsecureHttp)) return false
   try {
     return new URL(raw).origin === new URL(baseUrl).origin
