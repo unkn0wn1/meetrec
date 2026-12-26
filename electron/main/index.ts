@@ -23,7 +23,7 @@ import {
 } from './app-lifecycle'
 import { attachCalendar } from './calendar-runtime'
 import { showCalendarNotice } from './calendar-prompt'
-import { uploadIfEnabled } from './cloud-ipc'
+import { broadcastCloudStatus, uploadIfEnabled } from './cloud-ipc'
 import { registerDiagnosticsIpc } from './diagnostics-ipc'
 import { IPC, type RecordingLevels, type RecordingRecoveryNotice } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
@@ -272,6 +272,9 @@ app.whenReady().then(() => {
     .then((summary) => {
       for (const failure of summary.failed) {
         logger.warn('recovery', `Failed to recover recording ${failure.id}: ${failure.error}`)
+      }
+      for (const reset of summary.uploadsReset) {
+        broadcastCloudStatus(reset)
       }
       if (summary.recovered.length > 0) {
         logger.info('recovery', `Recovered ${summary.recovered.length} interrupted recording(s).`)

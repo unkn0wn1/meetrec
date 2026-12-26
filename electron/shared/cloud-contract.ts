@@ -20,5 +20,5 @@ export interface CloudStatusChangeEvent {
   recordingId: string
   cloudStatus: CloudUploadStatus
   cloudError: string | null
-  cloudProvider: CloudUploadProvider
+  cloudProvider: CloudUploadProvider | null
 }

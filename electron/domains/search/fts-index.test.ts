@@ -225,4 +225,35 @@ describe('FtsSearchIndex (real SQLite FTS5)', () => {
       index.close()
     }
   })
+
+  it('populates non-null startMs on all 25 returned hits across 40 recordings with 12 matching transcript turns each', () => {
+    const index = new FtsSearchIndex(':memory:')
+    try {
+      for (let i = 1; i <= 40; i += 1) {
+        const turns = Array.from({ length: 12 }, (_, idx) => ({
+          speaker: 'Priya',
+          startMs: (idx + 1) * 5_000,
+          text: `Turn ${idx + 1} discusses rabies vaccination logistics for clinic ${i}.`
+        }))
+        index.upsertRecording(
+          sampleDoc({
+            recordingId: `rec-${String(i).padStart(2, '0')}`,
+            title: `Clinic Sync ${i}`,
+            summary: `Rabies rabies rabies priority action items for clinic ${i}.`,
+            turns,
+            fingerprint: `fp-${i}`
+          })
+        )
+      }
+
+      const hits = index.search('rabies', 25)
+      expect(hits).toHaveLength(25)
+      for (const hit of hits) {
+        expect(hit.startMs).not.toBeNull()
+        expect(hit.startMs).toBeGreaterThanOrEqual(5_000)
+      }
+    } finally {
+      index.close()
+    }
+  })
 })

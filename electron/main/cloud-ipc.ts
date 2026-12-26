@@ -8,7 +8,7 @@ import { effectiveDestination } from '../shared/destination'
 import { IPC } from '../shared/ipc-contract'
 import { recordingsDir } from './recording-controller'
 
-function broadcastCloudStatus(event: CloudStatusChangeEvent): void {
+export function broadcastCloudStatus(event: CloudStatusChangeEvent): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (window.isDestroyed()) continue
     window.webContents.send(IPC.cloudChanged, event)

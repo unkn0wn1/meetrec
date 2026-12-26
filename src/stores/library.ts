@@ -81,21 +81,22 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function applyCloudStatus(event: CloudStatusChangeEvent): void {
+    let matched = false
     items.value = items.value.map((item) => {
       if (item.id !== event.recordingId) return item
+      matched = true
+      const nextProvider = event.cloudProvider ?? item.cloudProvider
       return {
         ...item,
         cloudStatus: event.cloudStatus,
         cloudError: event.cloudError,
-        cloudProvider: event.cloudProvider,
+        cloudProvider: nextProvider,
         hasGoogleDrive:
-          event.cloudStatus === 'uploaded' && event.cloudProvider === 'google'
+          event.cloudStatus === 'uploaded' && nextProvider === 'google'
             ? true
             : item.hasGoogleDrive,
         hasOneDrive:
-          event.cloudStatus === 'uploaded' && event.cloudProvider === 'microsoft'
-            ? true
-            : item.hasOneDrive
+          event.cloudStatus === 'uploaded' && nextProvider === 'microsoft' ? true : item.hasOneDrive
       }
     })
     if (detail.value?.meta.id === event.recordingId) {
@@ -105,9 +106,12 @@ export const useLibraryStore = defineStore('library', () => {
           ...detail.value.meta,
           cloudStatus: event.cloudStatus,
           cloudError: event.cloudError,
-          cloudProvider: event.cloudProvider
+          cloudProvider: event.cloudProvider ?? detail.value.meta.cloudProvider
         }
       }
+    }
+    if (!matched) {
+      void refreshQuiet()
     }
   }
 

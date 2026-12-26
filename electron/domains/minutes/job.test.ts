@@ -50,4 +50,40 @@ describe('saveSummary atomic persistence', () => {
     expect(readFileSync(existingPath, 'utf8')).toBe('Previous summary\n')
     expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false)
   })
+
+  it('re-reads fresh meta.json and preserves concurrent cloud upload metadata', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-summary-merge-'))
+    dirs.push(root)
+    const id = '2026-11-16T10-00-00-000Z-sum001'
+    const staleMeta = emptyMeta({ id, startedAt: '2026-11-16T10:00:00.000Z' })
+    await writeMeta(root, staleMeta)
+
+    // Simulate a cloud upload finishing while summarization was in flight.
+    await writeMeta(root, {
+      ...staleMeta,
+      uploads: { microsoft: { files: { audio: 'od-audio-1', transcript: 'od-tr-1' } } },
+      cloudStatus: 'uploaded',
+      cloudError: null,
+      cloudProvider: 'microsoft',
+      speakers: [{ id: 'speaker-1', label: 'Speaker 1', name: 'Priya' }]
+    })
+
+    const saved = await saveSummary({
+      recordingsDir: root,
+      meta: staleMeta,
+      markdown: '## Overview\n\nSummary ready.',
+      topic: 'Clinic Sync'
+    })
+
+    const onDisk = await readMeta(root, id)
+    expect(saved.topic).toBe('Clinic Sync')
+    expect(onDisk?.topic).toBe('Clinic Sync')
+    expect(onDisk?.uploads).toEqual({
+      microsoft: { files: { audio: 'od-audio-1', transcript: 'od-tr-1' } }
+    })
+    expect(onDisk?.cloudStatus).toBe('uploaded')
+    expect(onDisk?.cloudError).toBeNull()
+    expect(onDisk?.cloudProvider).toBe('microsoft')
+    expect(onDisk?.speakers).toEqual([{ id: 'speaker-1', label: 'Speaker 1', name: 'Priya' }])
+  })
 })

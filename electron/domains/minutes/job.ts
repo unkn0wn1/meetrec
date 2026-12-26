@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { recordingLayout } from '../recording/layout'
 import type { RecordingMeta } from '../recording/meta'
-import { writeMeta } from '../recording/store'
+import { readMeta, writeMeta } from '../recording/store'
 
 export async function saveSummary(input: {
   recordingsDir: string
@@ -13,9 +13,11 @@ export async function saveSummary(input: {
   const layout = recordingLayout(input.recordingsDir, input.meta.id)
   const content = input.markdown.endsWith('\n') ? input.markdown : `${input.markdown}\n`
   await writeSummaryAtomically(layout.dir, layout.summaryPath, content)
+  const latest = (await readMeta(input.recordingsDir, input.meta.id)) ?? input.meta
   const next: RecordingMeta = {
-    ...input.meta,
-    topic: input.topic
+    ...latest,
+    topic: input.topic,
+    paths: { ...latest.paths, summary: 'summary.md' }
   }
   await writeMeta(input.recordingsDir, next)
   return next

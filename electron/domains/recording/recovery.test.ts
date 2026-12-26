@@ -196,6 +196,14 @@ describe('recoverInterruptedRecordings', () => {
     })
 
     expect(summary.failed).toEqual([])
+    expect(summary.uploadsReset).toEqual([
+      {
+        recordingId: stuckId,
+        cloudStatus: 'failed',
+        cloudError: INTERRUPTED_UPLOAD_ERROR,
+        cloudProvider: 'google'
+      }
+    ])
     const stuckMeta = await readMeta(root, stuckId)
     expect(stuckMeta?.cloudStatus).toBe('failed')
     expect(stuckMeta?.cloudError).toBe(INTERRUPTED_UPLOAD_ERROR)

@@ -160,46 +160,51 @@ export class FtsSearchIndex {
     const ftsQuery = sanitizeFtsQuery(rawQuery)
     if (!ftsQuery) return []
     const cappedLimit = Math.max(1, Math.min(limit, 100))
-    const candidateLimit = Math.max(cappedLimit * 10, 150)
 
     const rows = this.db
       .prepare(
-        `SELECT
-           f.recording_id,
-           f.source,
-           f.start_ms,
-           m.title,
-           m.created_at,
-           m.speakers,
-           snippet(meeting_fts, 5, '${MARK_START}', '${MARK_END}', '…', 20) AS body_snippet,
-           snippet(meeting_fts, 4, '${MARK_START}', '${MARK_END}', '…', 12) AS speaker_snippet,
-           snippet(meeting_fts, 3, '${MARK_START}', '${MARK_END}', '…', 12) AS title_snippet,
-           bm25(meeting_fts, 0.0, 0.0, 0.0, 4.0, 2.5, 1.0) AS rank
-         FROM meeting_fts AS f
-         INNER JOIN recordings_meta AS m ON m.recording_id = f.recording_id
-         WHERE meeting_fts MATCH ?
-         ORDER BY rank ASC, CASE WHEN f.source = 'summary' THEN 0 ELSE 1 END ASC
+        `WITH ranked AS MATERIALIZED (
+           SELECT
+             f.recording_id,
+             f.source,
+             f.start_ms,
+             m.title,
+             m.created_at,
+             m.speakers,
+             snippet(meeting_fts, 5, '${MARK_START}', '${MARK_END}', '…', 20) AS body_snippet,
+             snippet(meeting_fts, 4, '${MARK_START}', '${MARK_END}', '…', 12) AS speaker_snippet,
+             snippet(meeting_fts, 3, '${MARK_START}', '${MARK_END}', '…', 12) AS title_snippet,
+             bm25(meeting_fts, 0.0, 0.0, 0.0, 4.0, 2.5, 1.0) AS rank
+           FROM meeting_fts AS f
+           INNER JOIN recordings_meta AS m ON m.recording_id = f.recording_id
+           WHERE meeting_fts MATCH ?
+           ORDER BY rank ASC, CASE WHEN f.source = 'summary' THEN 0 ELSE 1 END ASC
+         )
+         SELECT
+           recording_id,
+           source,
+           start_ms,
+           title,
+           created_at,
+           speakers,
+           body_snippet,
+           speaker_snippet,
+           title_snippet,
+           MIN(rank) AS rank
+         FROM ranked
+         GROUP BY recording_id
+         ORDER BY rank ASC
          LIMIT ?`
       )
-      .all(ftsQuery, candidateLimit) as unknown as SearchRow[]
+      .all(ftsQuery, cappedLimit) as unknown as SearchRow[]
 
-    const byRecording = new Map<string, SearchHit>()
-    for (const row of rows) {
-      const existing = byRecording.get(row.recording_id)
-      const rowStartMs =
-        row.source === 'transcript' && Number.isFinite(row.start_ms) && row.start_ms >= 0
+    const hits: SearchHit[] = rows.map((row) => {
+      const source: SearchMatchSource = row.source === 'transcript' ? 'transcript' : 'summary'
+      const startMs =
+        source === 'transcript' && Number.isFinite(row.start_ms) && row.start_ms >= 0
           ? Math.round(row.start_ms)
           : null
-      if (existing) {
-        if (existing.startMs === null && rowStartMs !== null && matchesTranscriptContent(row)) {
-          existing.startMs = rowStartMs
-        }
-        continue
-      }
-      if (byRecording.size >= cappedLimit) continue
-      const source: SearchMatchSource = row.source === 'transcript' ? 'transcript' : 'summary'
-      const startMs = source === 'transcript' ? rowStartMs : null
-      byRecording.set(row.recording_id, {
+      return {
         recordingId: row.recording_id,
         title: row.title,
         date: row.created_at,
@@ -207,9 +212,44 @@ export class FtsSearchIndex {
         source,
         startMs,
         score: Math.max(0, -Number(row.rank))
-      })
+      }
+    })
+
+    const missingJump = hits.filter((hit) => hit.startMs === null)
+    if (missingJump.length > 0) {
+      const lookupTranscript = this.db.prepare(
+        `SELECT
+           start_ms,
+           snippet(meeting_fts, 5, '${MARK_START}', '${MARK_END}', '…', 12) AS body_snippet,
+           snippet(meeting_fts, 4, '${MARK_START}', '${MARK_END}', '…', 12) AS speaker_snippet
+         FROM meeting_fts
+         WHERE meeting_fts MATCH ?
+           AND recording_id = ?
+           AND source = 'transcript'
+         ORDER BY bm25(meeting_fts, 0.0, 0.0, 0.0, 4.0, 2.5, 1.0) ASC
+         LIMIT 1`
+      )
+      for (const hit of missingJump) {
+        const match = lookupTranscript.get(ftsQuery, hit.recordingId) as
+          | {
+              start_ms?: unknown
+              body_snippet?: string | null
+              speaker_snippet?: string | null
+            }
+          | undefined
+        if (
+          match &&
+          typeof match.start_ms === 'number' &&
+          Number.isFinite(match.start_ms) &&
+          match.start_ms >= 0 &&
+          matchesTranscriptContent(match)
+        ) {
+          hit.startMs = Math.round(match.start_ms)
+        }
+      }
     }
-    return [...byRecording.values()]
+
+    return hits
   }
 
   close(): void {
@@ -249,7 +289,10 @@ export class FtsSearchIndex {
   }
 }
 
-function matchesTranscriptContent(row: SearchRow): boolean {
+function matchesTranscriptContent(row: {
+  body_snippet?: string | null
+  speaker_snippet?: string | null
+}): boolean {
   return (
     Boolean(row.body_snippet?.includes(MARK_START)) ||
     Boolean(row.speaker_snippet?.includes(MARK_START))
