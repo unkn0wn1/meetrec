@@ -52,10 +52,43 @@ export interface SttSplitResult {
 
 export type SttChunkProgressPhase = 'uploading' | 'waiting' | 'cached'
 
-export function needsSttSplit(size: number, durationSec?: number | null): boolean {
-  if (size > STT_UPLOAD_MAX_BYTES) return true
+export interface SttChunkLimits {
+  maxUploadBytes?: number
+  maxChunkSeconds?: number
+}
+
+export function effectiveSttUploadMaxBytes(maxUploadBytes?: number): number {
+  if (
+    typeof maxUploadBytes === 'number' &&
+    Number.isFinite(maxUploadBytes) &&
+    maxUploadBytes >= 1024
+  ) {
+    return Math.min(STT_UPLOAD_MAX_BYTES, Math.floor(maxUploadBytes))
+  }
+  return STT_UPLOAD_MAX_BYTES
+}
+
+export function effectiveSttChunkMaxSeconds(maxChunkSeconds?: number): number {
+  if (
+    typeof maxChunkSeconds === 'number' &&
+    Number.isFinite(maxChunkSeconds) &&
+    maxChunkSeconds >= 10
+  ) {
+    return Math.min(STT_CHUNK_MAX_SECONDS, Math.floor(maxChunkSeconds))
+  }
+  return STT_CHUNK_MAX_SECONDS
+}
+
+export function needsSttSplit(
+  size: number,
+  durationSec?: number | null,
+  limits?: SttChunkLimits
+): boolean {
+  const maxBytes = effectiveSttUploadMaxBytes(limits?.maxUploadBytes)
+  const maxSeconds = effectiveSttChunkMaxSeconds(limits?.maxChunkSeconds)
+  if (size > maxBytes) return true
   if (typeof durationSec === 'number' && Number.isFinite(durationSec)) {
-    return durationSec > STT_CHUNK_MAX_SECONDS
+    return durationSec > maxSeconds
   }
   return false
 }
@@ -142,6 +175,7 @@ export async function splitPreparedMp3(
     probeDurationSec?: (path: string) => Promise<number | null>
     bitrate?: string
     durationSec?: number | null
+    maxUploadBytes?: number
     maxChunkSec?: number
     overlapSec?: number
     filePrefix?: string
@@ -166,13 +200,15 @@ export async function splitPreparedMp3(
     throw new Error(SPLIT_FAILURE)
   }
 
-  let maxChunkSec = sttSegmentSeconds(
+  const maxUploadBytes = effectiveSttUploadMaxBytes(options?.maxUploadBytes)
+  const targetBytes = Math.min(
     STT_CHUNK_TARGET_BYTES,
-    bitrate,
-    options?.maxChunkSec ?? STT_CHUNK_MAX_SECONDS
+    Math.max(1024, Math.floor(maxUploadBytes * 0.9))
   )
-  if (preparedInfo.size > STT_UPLOAD_MAX_BYTES) {
-    const byActualRate = Math.floor((STT_CHUNK_TARGET_BYTES / preparedInfo.size) * durationSec)
+  const requestedMaxSec = effectiveSttChunkMaxSeconds(options?.maxChunkSec)
+  let maxChunkSec = sttSegmentSeconds(targetBytes, bitrate, requestedMaxSec)
+  if (preparedInfo.size > maxUploadBytes) {
+    const byActualRate = Math.floor((targetBytes / preparedInfo.size) * durationSec)
     if (byActualRate > 0) maxChunkSec = Math.min(maxChunkSec, byActualRate)
   }
 
@@ -189,7 +225,7 @@ export async function splitPreparedMp3(
     const sliceDuration = Math.max(0.05, roundSec(win.endSec - win.startSec))
     await runFfmpeg(ffmpeg, sttChunkSliceArgs(preparedPath, chunkPath, win.startSec, sliceDuration))
     const info = await statFile(chunkPath)
-    if (info.size > STT_UPLOAD_MAX_BYTES) throw new Error(PIECE_TOO_LARGE)
+    if (info.size > maxUploadBytes) throw new Error(PIECE_TOO_LARGE)
     chunks.push({
       index: win.index,
       path: chunkPath,

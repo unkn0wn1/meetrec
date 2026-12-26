@@ -31,8 +31,9 @@
 | `capture`    | OS audio backends only                                                                                                              |
 | `transcript` | STT document, diarization labels, speaker rename                                                                                    |
 | `minutes`    | Summary prompt and `summary.md`                                                                                                     |
-| `providers`  | xAI and OpenAI speech and chat (no UI widgets)                                                                                      |
-| `settings`   | Voice default, AI default, secret bag, device-code session                                                                          |
+| `providers`  | xAI, OpenAI, and `org-proxy` speech/chat, SSRF-hardened proxy HTTP/discovery (no UI widgets)                                        |
+| `oauth`      | Shared PKCE (S256) and `127.0.0.1` loopback callback server used by Calendar and `org-proxy`                                        |
+| `settings`   | Voice default, AI default, secret bag, device-code session, `org-proxy` auth controller, optional read-only `managed.json`          |
 | `calendar`   | OAuth, 14-day poll of selected calendars, opt-out, prompt or auto-record, arm, grace stop                                           |
 | `cloud`      | Optional upload, and optional trash or recycle of those stored file ids                                                             |
 | `updater`    | GitHub Releases check, download snapshot, quit-to-install only while idle                                                           |

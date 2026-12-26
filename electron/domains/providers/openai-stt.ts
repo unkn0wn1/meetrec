@@ -7,7 +7,7 @@ import {
   type TranscriptDocument,
   type TranscriptSegment
 } from '../transcript/parse'
-import { STT_TIMEOUT_MS, fetchWithRetry } from './http-retry'
+import { STT_TIMEOUT_MS, fetchWithUnauthorizedRetry } from './http-retry'
 import { OPENAI_STT_MODEL, OPENAI_STT_URL } from './models'
 
 export type OpenAiSttResponseFormat = 'diarized_json' | 'verbose_json' | 'json'
@@ -16,42 +16,49 @@ export function isOpenAiDiarizeModel(model: string): boolean {
   return model.toLowerCase().includes('diarize')
 }
 
-export function openAiSttResponseFormat(model: string): OpenAiSttResponseFormat {
+export function openAiSttResponseFormat(
+  model: string,
+  diarizeAllowed = true
+): OpenAiSttResponseFormat {
   const lower = model.toLowerCase()
-  if (lower.includes('diarize')) return 'diarized_json'
+  if (diarizeAllowed && lower.includes('diarize')) return 'diarized_json'
   if (lower.startsWith('whisper')) return 'verbose_json'
   return 'json'
 }
 
-export async function transcribeWavOpenAi(input: {
+export interface OpenAiSttRequestInput {
   apiKey: string
   audioPath: string
   model: string
   mimeType?: string
   fileName?: string
+  baseUrl?: string
+  diarize?: boolean
+  providerLabel?: string
   fetchImpl?: typeof fetch
+  onUnauthorized?: (failedToken: string) => Promise<string | null>
   onWaiting?: () => void
-}): Promise<TranscriptDocument> {
+}
+
+export async function transcribeWavOpenAi(
+  input: OpenAiSttRequestInput
+): Promise<TranscriptDocument> {
   const payload = await postOpenAiTranscription(input)
   return documentFromOpenAi(payload, new Date().toISOString(), input.model)
 }
 
-export async function postOpenAiTranscription(input: {
-  apiKey: string
-  audioPath: string
-  model: string
-  mimeType?: string
-  fileName?: string
-  fetchImpl?: typeof fetch
-  onWaiting?: () => void
-}): Promise<unknown> {
+export async function postOpenAiTranscription(input: OpenAiSttRequestInput): Promise<unknown> {
   const bytes = await readFile(input.audioPath)
   const mimeType = input.mimeType ?? 'audio/wav'
   const fileName = input.fileName ?? basename(input.audioPath)
-  const responseFormat = openAiSttResponseFormat(input.model)
-  const diarize = isOpenAiDiarizeModel(input.model)
+  const diarizeAllowed = input.diarize !== false
+  const responseFormat = openAiSttResponseFormat(input.model, diarizeAllowed)
+  const diarize = diarizeAllowed && isOpenAiDiarizeModel(input.model)
+  const url = input.baseUrl
+    ? `${input.baseUrl.replace(/\/+$/, '')}/v1/audio/transcriptions`
+    : OPENAI_STT_URL
 
-  const buildInit = (): RequestInit => {
+  const buildInit = (token: string): RequestInit => {
     const form = new FormData()
     form.append('model', input.model)
     form.append('response_format', responseFormat)
@@ -59,19 +66,25 @@ export async function postOpenAiTranscription(input: {
     form.append('file', new Blob([bytes], { type: mimeType }), fileName)
     return {
       method: 'POST',
-      headers: { Authorization: `Bearer ${input.apiKey}` },
+      headers: { Authorization: `Bearer ${token}` },
       body: form
     }
   }
 
   input.onWaiting?.()
-  const response = await fetchWithRetry(OPENAI_STT_URL, buildInit, {
-    fetchImpl: input.fetchImpl,
-    timeoutMs: STT_TIMEOUT_MS
+  const { response } = await fetchWithUnauthorizedRetry({
+    url,
+    token: input.apiKey,
+    buildInit,
+    retryOptions: {
+      fetchImpl: input.fetchImpl,
+      timeoutMs: STT_TIMEOUT_MS
+    },
+    onUnauthorized: input.onUnauthorized
   })
   const raw = await response.text()
   if (!response.ok) {
-    throw new Error(openAiErrorMessage(response.status, raw, 'Speech-to-text'))
+    throw new Error(openAiErrorMessage(response.status, raw, 'Speech-to-text', input.providerLabel))
   }
   try {
     return JSON.parse(raw) as unknown
@@ -121,11 +134,22 @@ export function segmentsFromDiarized(payload: unknown): TranscriptSegment[] {
   return segments
 }
 
-export function openAiErrorMessage(status: number, body: string, action: string): string {
+export function openAiErrorMessage(
+  status: number,
+  body: string,
+  action: string,
+  providerLabel?: string
+): string {
   if (status === 401 || status === 403) {
+    if (providerLabel && providerLabel !== 'OpenAI') {
+      return `${providerLabel} rejected the session. Open Settings and sign in again.`
+    }
     return 'OpenAI rejected the API key. Open Settings and save a working key.'
   }
   if (status === 413) {
+    if (providerLabel && providerLabel !== 'OpenAI') {
+      return `${action} rejected the upload as too large (HTTP 413). Try a shorter recording.`
+    }
     return (
       `${action} rejected the upload as too large (HTTP 413). ` +
       'OpenAI caps uploads near 25 MB; try a shorter recording.'

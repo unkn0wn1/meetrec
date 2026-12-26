@@ -64,13 +64,16 @@ export async function transcribeWithAuth(
       input.probeDurationSec
     )
     const info = await stat(prepared.path)
+    const limits = input.auth.proxyCapabilities
 
-    if (!needsSttSplit(info.size, durationSec)) {
+    if (!needsSttSplit(info.size, durationSec, limits)) {
       return await transcribeSingle(input, prepared)
     }
     const split = await splitPreparedMp3(prepared.path, {
       bitrate: prepared.bitrate,
-      durationSec
+      durationSec,
+      maxUploadBytes: limits?.maxUploadBytes,
+      maxChunkSec: limits?.maxChunkSeconds
     })
     const createdAt = new Date().toISOString()
     const checkpoint = buildSttCheckpoint({
@@ -108,14 +111,14 @@ async function transcribeSingle(
   const onWaiting = (): void => {
     input.onStage?.('waiting')
   }
-  if (input.auth.provider === 'openai') {
+  if (isOpenAiCompatible(input.auth)) {
     return transcribeWavOpenAi({
       apiKey: input.auth.token,
       audioPath: prepared.path,
       mimeType: prepared.mimeType,
       fileName: prepared.fileName,
       model: input.auth.model,
-      fetchImpl: input.fetchImpl,
+      ...openAiProxyOptions(input.auth, input.fetchImpl),
       onWaiting
     })
   }
@@ -139,14 +142,14 @@ function postChunk(
   chunk: { path: string; fileName: string },
   onWaiting: () => void
 ): Promise<unknown> {
-  if (input.auth.provider === 'openai') {
+  if (isOpenAiCompatible(input.auth)) {
     return postOpenAiTranscription({
       apiKey: input.auth.token,
       audioPath: chunk.path,
       mimeType,
       fileName: chunk.fileName,
       model: input.auth.model,
-      fetchImpl: input.fetchImpl,
+      ...openAiProxyOptions(input.auth, input.fetchImpl),
       onWaiting
     })
   }
@@ -165,7 +168,7 @@ function postChunk(
 }
 
 function pieceFor(auth: ActiveAuth, payload: unknown): SttPiece {
-  if (auth.provider === 'openai') return pieceFromDiarizedPayload(payload)
+  if (isOpenAiCompatible(auth)) return pieceFromDiarizedPayload(payload)
   if (isXai(auth)) return pieceFromWordPayload(payload)
   throw new Error('This provider is not available.')
 }
@@ -194,19 +197,58 @@ function isXai(auth: ActiveAuth): boolean {
   return auth.provider === 'xai-oauth' || auth.provider === 'xai-key'
 }
 
+function isOpenAiCompatible(auth: ActiveAuth): boolean {
+  return auth.provider === 'openai' || auth.provider === 'org-proxy'
+}
+
+function openAiProxyOptions(
+  auth: ActiveAuth,
+  overrideFetch?: typeof fetch
+): {
+  baseUrl?: string
+  diarize?: boolean
+  providerLabel?: string
+  fetchImpl?: typeof fetch
+  onUnauthorized?: (failedToken: string) => Promise<string | null>
+} {
+  if (auth.provider !== 'org-proxy') {
+    return { fetchImpl: overrideFetch ?? auth.fetchImpl }
+  }
+  if (!auth.baseUrl) {
+    throw new Error('Organization proxy URL is not configured.')
+  }
+  return {
+    baseUrl: auth.baseUrl,
+    diarize: auth.proxyCapabilities?.diarize,
+    providerLabel: 'Organization proxy',
+    fetchImpl: overrideFetch ?? auth.fetchImpl,
+    onUnauthorized: auth.refreshToken
+      ? async (failedToken: string) => {
+          const refreshed = await auth.refreshToken!(failedToken)
+          if (refreshed) auth.token = refreshed
+          return refreshed
+        }
+      : undefined
+  }
+}
+
 export async function completeChatWithAuth(input: {
   auth: ActiveAuth
   messages: ChatMessage[]
   jsonMode?: boolean
   fetchImpl?: typeof fetch
 }): Promise<string> {
-  if (input.auth.provider === 'openai') {
+  if (isOpenAiCompatible(input.auth)) {
+    const proxy = openAiProxyOptions(input.auth, input.fetchImpl)
     return completeChatOpenAi({
       apiKey: input.auth.token,
       model: input.auth.model,
       messages: input.messages,
       jsonMode: input.jsonMode,
-      fetchImpl: input.fetchImpl
+      baseUrl: proxy.baseUrl,
+      providerLabel: proxy.providerLabel,
+      fetchImpl: proxy.fetchImpl,
+      onUnauthorized: proxy.onUnauthorized
     })
   }
   if (isXai(input.auth)) {
@@ -229,13 +271,17 @@ export async function summarizeWithAuth(input: {
   onStage?: (stage: 'waiting') => void
 }): Promise<{ draft: MinutesDraft; markdown: string }> {
   input.onStage?.('waiting')
-  if (input.auth.provider === 'openai') {
+  if (isOpenAiCompatible(input.auth)) {
+    const proxy = openAiProxyOptions(input.auth, input.fetchImpl)
     return completeMinutesOpenAi({
       apiKey: input.auth.token,
       prompt: input.prompt,
       model: input.auth.model,
       jsonMode: input.jsonMode,
-      fetchImpl: input.fetchImpl
+      baseUrl: proxy.baseUrl,
+      providerLabel: proxy.providerLabel,
+      fetchImpl: proxy.fetchImpl,
+      onUnauthorized: proxy.onUnauthorized
     })
   }
   if (isXai(input.auth)) {

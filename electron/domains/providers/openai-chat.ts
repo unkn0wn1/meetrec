@@ -5,7 +5,7 @@ import {
   type ChatMessage,
   type MinutesDraft
 } from '../minutes/markdown'
-import { CHAT_TIMEOUT_MS, fetchWithRetry } from './http-retry'
+import { CHAT_TIMEOUT_MS, fetchWithUnauthorizedRetry } from './http-retry'
 import { OPENAI_CHAT_URL } from './models'
 import { openAiErrorMessage } from './openai-stt'
 import { isResponseFormatRejection, messageContent } from './xai-chat'
@@ -44,8 +44,16 @@ export async function completeChatOpenAi(input: {
   model: string
   messages: OpenAiChatMessage[]
   jsonMode?: boolean
+  baseUrl?: string
+  providerLabel?: string
   fetchImpl?: typeof fetch
+  onUnauthorized?: (failedToken: string) => Promise<string | null>
 }): Promise<string> {
+  const url = input.baseUrl
+    ? `${input.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`
+    : OPENAI_CHAT_URL
+  let activeToken = input.apiKey
+
   const post = async (jsonMode: boolean): Promise<{ response: Response; raw: string }> => {
     const payload = isOpenAiReasoningModel(input.model)
       ? openAiChatRequestBody(input.model, input.messages, {
@@ -54,20 +62,23 @@ export async function completeChatOpenAi(input: {
         })
       : openAiChatRequestBody(input.model, input.messages, { temperature: 0.2, jsonMode })
 
-    const response = await fetchWithRetry(
-      OPENAI_CHAT_URL,
-      {
+    const result = await fetchWithUnauthorizedRetry({
+      url,
+      token: activeToken,
+      buildInit: (token) => ({
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${input.apiKey}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify(payload)
-      },
-      { fetchImpl: input.fetchImpl, timeoutMs: CHAT_TIMEOUT_MS }
-    )
-    const raw = await response.text()
-    return { response, raw }
+      }),
+      retryOptions: { fetchImpl: input.fetchImpl, timeoutMs: CHAT_TIMEOUT_MS },
+      onUnauthorized: input.onUnauthorized
+    })
+    activeToken = result.token
+    const raw = await result.response.text()
+    return { response: result.response, raw }
   }
 
   let { response, raw } = await post(Boolean(input.jsonMode))
@@ -75,7 +86,7 @@ export async function completeChatOpenAi(input: {
     ;({ response, raw } = await post(false))
   }
   if (!response.ok) {
-    throw new Error(openAiErrorMessage(response.status, raw, 'Summary'))
+    throw new Error(openAiErrorMessage(response.status, raw, 'Summary', input.providerLabel))
   }
   return messageContent(raw)
 }
@@ -85,16 +96,29 @@ export async function completeMinutesOpenAi(input: {
   prompt: string
   model: string
   jsonMode?: boolean
+  baseUrl?: string
+  providerLabel?: string
   fetchImpl?: typeof fetch
+  onUnauthorized?: (failedToken: string) => Promise<string | null>
 }): Promise<{ draft: MinutesDraft; markdown: string }> {
+  let activeToken = input.apiKey
   const draft = await completeJsonWithRetry({
     completeChat: (messages, options) =>
       completeChatOpenAi({
-        apiKey: input.apiKey,
+        apiKey: activeToken,
         model: input.model,
         messages,
         jsonMode: options?.jsonMode,
-        fetchImpl: input.fetchImpl
+        baseUrl: input.baseUrl,
+        providerLabel: input.providerLabel,
+        fetchImpl: input.fetchImpl,
+        onUnauthorized: input.onUnauthorized
+          ? async (failedToken) => {
+              const refreshed = await input.onUnauthorized!(failedToken)
+              if (refreshed) activeToken = refreshed
+              return refreshed
+            }
+          : undefined
       }),
     userPrompt: input.prompt,
     parse: parseMinutesJson,

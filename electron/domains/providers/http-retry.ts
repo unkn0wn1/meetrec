@@ -102,6 +102,39 @@ export async function fetchWithRetry(
   throw lastError instanceof Error ? lastError : new Error('Network request failed.')
 }
 
+/**
+ * Wraps `fetchWithRetry` with a single 401 token-refresh retry for short-lived proxy tokens.
+ * Never retries 401 more than once.
+ */
+export async function fetchWithUnauthorizedRetry(input: {
+  url: string
+  token: string
+  buildInit: (token: string) => RequestInit
+  retryOptions: FetchRetryOptions
+  onUnauthorized?: (failedToken: string) => Promise<string | null>
+}): Promise<{ response: Response; token: string }> {
+  const first = await fetchWithRetry(
+    input.url,
+    () => input.buildInit(input.token),
+    input.retryOptions
+  )
+  if (first.status !== 401 || !input.onUnauthorized) {
+    return { response: first, token: input.token }
+  }
+  const refreshed = await input.onUnauthorized(input.token).catch(() => null)
+  const nextToken = refreshed?.trim() ?? ''
+  if (!nextToken) {
+    return { response: first, token: input.token }
+  }
+  await first.body?.cancel().catch(() => undefined)
+  const retried = await fetchWithRetry(
+    input.url,
+    () => input.buildInit(nextToken),
+    input.retryOptions
+  )
+  return { response: retried, token: nextToken }
+}
+
 function combineTimeoutSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   if (!external) return timeoutSignal

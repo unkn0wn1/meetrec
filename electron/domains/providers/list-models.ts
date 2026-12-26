@@ -1,5 +1,5 @@
 import type { ProviderRole } from '../../shared/ipc-contract'
-import { PROBE_TIMEOUT_MS, fetchWithRetry } from './http-retry'
+import { PROBE_TIMEOUT_MS, fetchWithUnauthorizedRetry } from './http-retry'
 import { OPENAI_MODELS_URL, XAI_MODELS_URL } from './models'
 import { defaultModel, type ProviderFamily } from './registry'
 
@@ -23,20 +23,25 @@ const CHAT_EXCLUDED = [
 export async function listProviderModels(input: {
   family: ProviderFamily
   token: string
+  baseUrl?: string
   fetchImpl?: typeof fetch
+  onUnauthorized?: (failedToken: string) => Promise<string | null>
 }): Promise<ListedModels | null> {
   const token = input.token.trim()
   if (!token) return null
-  const url = input.family === 'openai' ? OPENAI_MODELS_URL : XAI_MODELS_URL
+  const url = resolveModelsUrl(input.family, input.baseUrl)
+  if (!url) return null
   try {
-    const response = await fetchWithRetry(
+    const { response } = await fetchWithUnauthorizedRetry({
       url,
-      {
+      token,
+      buildInit: (activeToken) => ({
         method: 'GET',
-        headers: { Authorization: `Bearer ${token}` }
-      },
-      { fetchImpl: input.fetchImpl, timeoutMs: PROBE_TIMEOUT_MS }
-    )
+        headers: { Authorization: `Bearer ${activeToken}` }
+      }),
+      retryOptions: { fetchImpl: input.fetchImpl, timeoutMs: PROBE_TIMEOUT_MS },
+      onUnauthorized: input.onUnauthorized
+    })
     if (!response.ok) {
       await response.text().catch(() => undefined)
       return null
@@ -47,6 +52,14 @@ export async function listProviderModels(input: {
   } catch {
     return null
   }
+}
+
+function resolveModelsUrl(family: ProviderFamily, baseUrl?: string): string | null {
+  if (family === 'org-proxy') {
+    const trimmed = baseUrl?.trim().replace(/\/+$/, '') ?? ''
+    return trimmed ? `${trimmed}/v1/models` : null
+  }
+  return family === 'openai' ? OPENAI_MODELS_URL : XAI_MODELS_URL
 }
 
 export function parseModelIds(raw: string): string[] | null {
@@ -97,7 +110,9 @@ function withSeed(
   hits: string[],
   raw: readonly string[]
 ): string[] {
-  const seed = defaultModel(family === 'openai' ? 'openai' : 'xai-key', role)
+  const providerId =
+    family === 'openai' ? 'openai' : family === 'org-proxy' ? 'org-proxy' : 'xai-key'
+  const seed = defaultModel(providerId, role)
   if (!raw.includes(seed) || hits.includes(seed)) return hits
   return [...hits, seed]
 }
@@ -114,6 +129,7 @@ function isChatId(family: ProviderFamily, id: string): boolean {
   if (isVoiceId(id) || isExcludedFromChat(id)) return false
   const key = id.toLowerCase()
   if (family === 'openai') return /^(gpt-|o\d|chatgpt-)/.test(key)
+  if (family === 'org-proxy') return /^(gpt-|o\d|chatgpt-|grok-)/.test(key)
   return key.startsWith('grok-')
 }
 

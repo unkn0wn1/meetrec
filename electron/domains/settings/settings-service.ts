@@ -1,32 +1,34 @@
 import type { RecordingDestination } from '../../shared/destination'
 import type {
   CaptureDeviceSelection,
+  ManagedProxyInfo,
   ProviderId,
   ProviderRole,
+  ProxyDiscoveryInfo,
   SettingsStatus
 } from '../../shared/ipc-contract'
-import {
-  isProviderConfigured,
-  providerGateHint,
-  type ActiveAuth,
-  type StoredSecretsView
-} from '../providers/auth'
-import { PROVIDER_IDS, isProviderId } from '../providers/ids'
-import { listProviderModels } from '../providers/list-models'
-import { validateOpenAiApiKey } from '../providers/openai-ping'
-import { probeAi, probeVoice } from '../providers/probes'
-import { assertRole, isAllowedModel, providerDefinition } from '../providers/registry'
-import { validateXaiApiKey } from '../providers/xai-ping'
-import { pollDeviceCode, requestDeviceCode } from '../providers/xai-oauth'
+import { isProviderConfigured, type ActiveAuth, type StoredSecretsView } from '../providers/auth'
+import { PROVIDER_IDS } from '../providers/ids'
+import type { ProxyLookupFn } from '../providers/proxy-http'
 import {
   buildSettingsSnapshot,
   snapshotOauthFrom,
   type LiveEntry,
   type ProbePair
 } from './card-snapshot'
-import { mergeListedModels } from './model-cache'
+import { loadManagedConfig } from './managed-config'
 import { OAuthSession } from './oauth-session'
+import {
+  applyDefaultProvider,
+  applyModelSelection,
+  requireProviderId,
+  resolveRoleAuth,
+  runLiveValidation,
+  runProviderTest,
+  toSecretsView
+} from './provider-probe-runner'
 import { readProviderToken } from './provider-token'
+import { ProxySettingsController } from './proxy-controller'
 import type { SecretStore } from './secret-store'
 import { readAppSettings, writeAppSettings, type AppSettings } from './settings-file'
 
@@ -36,8 +38,14 @@ export interface SettingsServiceDeps {
   env?: NodeJS.ProcessEnv
   fetchImpl?: typeof fetch
   openExternal?: (url: string) => Promise<void>
+  openProxyExternal?: (url: string) => Promise<void>
   now?: () => number
   session?: OAuthSession
+  isPackaged?: boolean
+  platform?: NodeJS.Platform
+  warn?: (message: string) => void
+  lookupImpl?: ProxyLookupFn
+  proxyOauthTimeoutMs?: number
 }
 
 export class SettingsService {
@@ -48,9 +56,20 @@ export class SettingsService {
   private migrating: Promise<void> | null = null
   private afterAutoRecord: (() => void) | null = null
   private readonly session: OAuthSession
+  private readonly proxy: ProxySettingsController
 
   constructor(private readonly deps: SettingsServiceDeps) {
     this.session = deps.session ?? new OAuthSession()
+    this.proxy = new ProxySettingsController({
+      secrets: deps.secrets,
+      env: () => this.env(),
+      now: () => this.now(),
+      isPackaged: () => this.isPackaged(),
+      fetchImpl: deps.fetchImpl,
+      lookupImpl: deps.lookupImpl,
+      openExternal: deps.openProxyExternal ?? deps.openExternal,
+      oauthTimeoutMs: deps.proxyOauthTimeoutMs
+    })
   }
 
   async status(): Promise<SettingsStatus> {
@@ -70,18 +89,8 @@ export class SettingsService {
     role: ProviderRole,
     modelId: string
   ): Promise<SettingsStatus> {
-    this.requireProvider(provider)
-    assertRole(provider, role)
-    const settings = await this.loadSettings()
-    const listed = settings.modelCache[provider][role].ids
-    const allowed =
-      listed.length > 0 ? listed.includes(modelId) : isAllowedModel(provider, role, modelId)
-    if (!allowed) throw new Error('That model is not available.')
-    const models = {
-      ...settings.models,
-      [provider]: { ...settings.models[provider], [role]: modelId }
-    }
-    await writeAppSettings(this.deps.userDataDir(), { ...settings, models })
+    const next = applyModelSelection(await this.loadSettings(), provider, role, modelId)
+    await this.saveSettings(next)
     const pair = this.probes.get(provider)
     if (pair) this.probes.set(provider, { ...pair, [role]: { state: 'idle', message: '' } })
     return this.snapshot()
@@ -109,38 +118,23 @@ export class SettingsService {
 
   async startXaiOAuth(): Promise<SettingsStatus> {
     this.clearCard('xai-oauth')
-    const flow = await requestDeviceCode({ fetchImpl: this.deps.fetchImpl, now: this.now() })
-    const pending = this.session.start(flow)
-    if (this.deps.openExternal) {
-      await this.deps.openExternal(pending.verificationUrl).catch(() => undefined)
-    }
+    await this.session.beginDeviceFlow({
+      fetchImpl: this.deps.fetchImpl,
+      now: this.now(),
+      openExternal: this.deps.openExternal
+    })
     return this.snapshot()
   }
 
   async pollXaiOAuth(): Promise<SettingsStatus> {
-    const deviceCode = this.session.deviceCode()
-    if (!deviceCode) {
-      this.live.set('xai-oauth', { state: 'bad', message: 'Start xAI sign-in again.' })
-      return this.snapshot()
-    }
-    const result = await pollDeviceCode({
-      deviceCode,
-      intervalSec: this.session.intervalSec(),
+    const result = await this.session.pollDeviceFlow({
+      secrets: this.deps.secrets,
       fetchImpl: this.deps.fetchImpl,
       now: this.now()
     })
     if (result.kind === 'pending') return this.snapshot()
-    if (result.kind === 'slow_down') {
-      this.session.slowDown()
-      return this.snapshot()
-    }
-    if (result.kind === 'tokens') {
-      await this.deps.secrets.writeXaiOAuth(result.tokens)
-      this.session.clear()
-      return this.afterCredentialChange('xai-oauth')
-    }
-    this.session.clear()
-    this.clearCard('xai-oauth')
+    if (result.kind === 'signed-in') return this.afterCredentialChange('xai-oauth')
+    if (result.clearCard) this.clearCard('xai-oauth')
     this.live.set('xai-oauth', { state: 'bad', message: result.message })
     return this.snapshot()
   }
@@ -149,6 +143,32 @@ export class SettingsService {
     this.session.clear()
     await this.deps.secrets.clearXaiOAuth()
     this.clearCard('xai-oauth')
+    return this.snapshot()
+  }
+
+  async discoverProxy(proxyUrl: string): Promise<ProxyDiscoveryInfo> {
+    return (await this.proxy.discover(proxyUrl)).discovery
+  }
+
+  async connectProxy(proxyUrl?: string): Promise<SettingsStatus> {
+    const managed = await this.managedConfig()
+    await this.proxy.connect({
+      proxyUrl,
+      managed,
+      loadSettings: () => this.loadSettings(),
+      saveSettings: (next) => this.saveSettings(next)
+    })
+    return this.afterCredentialChange('org-proxy')
+  }
+
+  async cancelProxyConnect(): Promise<SettingsStatus> {
+    this.proxy.cancelConnect()
+    return this.snapshot()
+  }
+
+  async signOutProxy(): Promise<SettingsStatus> {
+    await this.proxy.signOut(await this.loadSettings())
+    this.clearCard('org-proxy')
     return this.snapshot()
   }
 
@@ -161,48 +181,21 @@ export class SettingsService {
   }
 
   async testProvider(provider: ProviderId): Promise<SettingsStatus> {
-    this.requireProvider(provider)
-    const definition = providerDefinition(provider)
+    requireProviderId(provider)
     const settings = await this.loadSettings()
-    const token = await this.tokenFor(provider)
-    const missing = providerGateHint(provider)
-    const selected = settings.models[provider]
+    const token = await this.tokenFor(provider, settings)
     if (!token) this.live.delete(provider)
-    const [voice, ai, listed] = await Promise.all([
-      probeVoice({
-        family: definition.family,
-        model: selected.voice,
-        token,
-        supported: definition.supportsVoice,
-        missingMessage: missing,
-        fetchImpl: this.deps.fetchImpl
-      }),
-      probeAi({
-        family: definition.family,
-        model: selected.ai,
-        token,
-        supported: definition.supportsAi,
-        missingMessage: missing,
-        fetchImpl: this.deps.fetchImpl
-      }),
-      token
-        ? listProviderModels({
-            family: definition.family,
-            token,
-            fetchImpl: this.deps.fetchImpl
-          })
-        : Promise.resolve(null),
-      token ? this.checkLive(provider) : Promise.resolve()
-    ])
-    this.probes.set(provider, { voice, ai })
-    const next = mergeListedModels(
-      settings,
+    const { probes, nextSettings } = await runProviderTest({
       provider,
-      { voice, ai },
-      listed,
-      new Date(this.now()).toISOString()
-    )
-    if (next !== settings) await writeAppSettings(this.deps.userDataDir(), next)
+      settings,
+      proxy: this.proxy,
+      token,
+      nowIso: new Date(this.now()).toISOString(),
+      fetchImpl: this.deps.fetchImpl,
+      checkLive: (id) => this.checkLive(id)
+    })
+    this.probes.set(provider, probes)
+    if (nextSettings !== settings) await this.saveSettings(nextSettings)
     return this.snapshot()
   }
 
@@ -211,59 +204,58 @@ export class SettingsService {
   }
 
   async setDestination(destination: RecordingDestination): Promise<SettingsStatus> {
-    const settings = await this.loadSettings()
-    if (settings.destination === destination) return this.snapshot()
-    await writeAppSettings(this.deps.userDataDir(), { ...settings, destination })
-    return this.snapshot()
+    return this.patchSettings((s) => (s.destination === destination ? null : { ...s, destination }))
   }
 
   async setAutoRecord(enabled: boolean): Promise<SettingsStatus> {
-    const settings = await this.loadSettings()
-    if (settings.autoRecord === enabled) return this.snapshot()
-    await writeAppSettings(this.deps.userDataDir(), { ...settings, autoRecord: enabled })
-    this.afterAutoRecord?.()
-    return this.snapshot()
+    return this.patchSettings(
+      (s) => (s.autoRecord === enabled ? null : { ...s, autoRecord: enabled }),
+      () => this.afterAutoRecord?.()
+    )
   }
 
   async setSilenceAutoStop(enabled: boolean, seconds: number): Promise<SettingsStatus> {
-    const settings = await this.loadSettings()
-    if (settings.silenceAutoStop === enabled && settings.silenceAutoStopSeconds === seconds) {
-      return this.snapshot()
-    }
-    await writeAppSettings(this.deps.userDataDir(), {
-      ...settings,
-      silenceAutoStop: enabled,
-      silenceAutoStopSeconds: seconds
-    })
-    return this.snapshot()
+    return this.patchSettings((s) =>
+      s.silenceAutoStop === enabled && s.silenceAutoStopSeconds === seconds
+        ? null
+        : { ...s, silenceAutoStop: enabled, silenceAutoStopSeconds: seconds }
+    )
   }
 
   async setCaptureDevices(capture: CaptureDeviceSelection): Promise<SettingsStatus> {
-    const settings = await this.loadSettings()
-    if (settings.capture.micId === capture.micId && settings.capture.renderId === capture.renderId)
-      return this.snapshot()
-    await writeAppSettings(this.deps.userDataDir(), { ...settings, capture })
+    return this.patchSettings((s) =>
+      s.capture.micId === capture.micId && s.capture.renderId === capture.renderId
+        ? null
+        : { ...s, capture }
+    )
+  }
+
+  private async patchSettings(
+    mutate: (current: AppSettings) => AppSettings | null,
+    onChanged?: () => void
+  ): Promise<SettingsStatus> {
+    const next = mutate(await this.loadSettings())
+    if (next) {
+      await this.saveSettings(next)
+      onChanged?.()
+    }
     return this.snapshot()
   }
 
   async readAuth(role: ProviderRole): Promise<ActiveAuth> {
-    const settings = await this.loadSettings()
-    const provider = role === 'voice' ? settings.voiceProviderId : settings.aiProviderId
-    assertRole(provider, role)
-    const token = await this.tokenFor(provider)
-    if (!token) throw new Error(providerGateHint(provider))
-    return { provider, token, model: settings.models[provider][role] }
+    const [settings, managed] = await Promise.all([this.loadSettings(), this.managedConfig()])
+    return resolveRoleAuth({
+      role,
+      settings,
+      managed,
+      proxy: this.proxy,
+      tokenFor: (id, s) => this.tokenFor(id, s)
+    })
   }
 
   private async setDefault(provider: ProviderId, role: ProviderRole): Promise<SettingsStatus> {
-    this.requireProvider(provider)
-    assertRole(provider, role)
-    const settings = await this.loadSettings()
-    const next =
-      role === 'voice'
-        ? { ...settings, voiceProviderId: provider }
-        : { ...settings, aiProviderId: provider }
-    await writeAppSettings(this.deps.userDataDir(), next)
+    const [settings, managed] = await Promise.all([this.loadSettings(), this.managedConfig()])
+    await this.saveSettings(applyDefaultProvider(settings, provider, role, managed))
     if (
       isProviderConfigured(provider, await this.secretView(), this.env()) &&
       !this.live.has(provider)
@@ -279,10 +271,6 @@ export class SettingsService {
       await this.checkLive(provider)
     }
     return this.snapshot()
-  }
-
-  private requireProvider(provider: string): asserts provider is ProviderId {
-    if (!isProviderId(provider)) throw new Error('Unknown provider.')
   }
 
   private clearCard(provider: ProviderId): void {
@@ -301,28 +289,22 @@ export class SettingsService {
   }
 
   private async runLive(provider: ProviderId): Promise<void> {
-    let token: string | null
-    try {
-      token = await this.tokenFor(provider)
-    } catch {
-      return
-    }
-    if (!token) {
-      this.live.delete(provider)
-      return
-    }
-    const result =
-      provider === 'openai'
-        ? await validateOpenAiApiKey({ apiKey: token, fetchImpl: this.deps.fetchImpl })
-        : await validateXaiApiKey({ apiKey: token, fetchImpl: this.deps.fetchImpl })
-    if (result.ok) {
-      this.live.set(provider, { state: 'ok', message: result.message })
-    } else if (!result.transient) {
-      this.live.set(provider, { state: 'bad', message: result.message })
-    }
+    const settings = await this.loadSettings()
+    const outcome = await runLiveValidation({
+      provider,
+      settings,
+      proxy: this.proxy,
+      tokenFor: (id, s) => this.tokenFor(id, s),
+      fetchImpl: this.deps.fetchImpl
+    })
+    if (outcome.clear) this.live.delete(provider)
+    else if (outcome.entry) this.live.set(provider, outcome.entry)
   }
 
-  private tokenFor(provider: ProviderId): Promise<string | null> {
+  private async tokenFor(provider: ProviderId, settings?: AppSettings): Promise<string | null> {
+    if (provider === 'org-proxy') {
+      return this.proxy.readAccessToken(settings ?? (await this.loadSettings()))
+    }
     return readProviderToken({
       provider,
       secrets: this.deps.secrets,
@@ -335,45 +317,64 @@ export class SettingsService {
 
   private async snapshot(): Promise<SettingsStatus> {
     await this.migrateIfNeeded()
-    const settings = (await readAppSettings(this.deps.userDataDir())).settings
+    const [parsed, bag, managed] = await Promise.all([
+      readAppSettings(this.deps.userDataDir(), this.proxyUrlOptions()),
+      this.deps.secrets.readBag(),
+      this.managedConfig()
+    ])
     return buildSettingsSnapshot({
-      settings,
-      secrets: await this.secretView(),
+      settings: parsed.settings,
+      secrets: toSecretsView(bag),
       env: this.env(),
       live: Object.fromEntries(this.live) as Partial<Record<ProviderId, LiveEntry>>,
       probes: Object.fromEntries(this.probes) as Partial<Record<ProviderId, ProbePair>>,
-      oauth: snapshotOauthFrom(this.session.current(this.now()))
+      oauth: snapshotOauthFrom(this.session.current(this.now())),
+      proxy: this.proxy.view(parsed.settings, bag.proxyOAuth, managed)
     })
   }
 
   private migrateIfNeeded(): Promise<void> {
     if (this.migrated) return Promise.resolve()
     if (!this.migrating) {
-      this.migrating = this.runMigration().finally(() => {
+      this.migrating = (async () => {
+        const parsed = await readAppSettings(this.deps.userDataDir(), this.proxyUrlOptions())
+        if (parsed.legacy) await this.saveSettings(parsed.settings)
+        this.migrated = true
+      })().finally(() => {
         this.migrating = null
       })
     }
     return this.migrating
   }
 
-  private async runMigration(): Promise<void> {
-    const parsed = await readAppSettings(this.deps.userDataDir())
-    if (parsed.legacy) await writeAppSettings(this.deps.userDataDir(), parsed.settings)
-    this.migrated = true
-  }
-
   private async loadSettings(): Promise<AppSettings> {
     await this.migrateIfNeeded()
-    return (await readAppSettings(this.deps.userDataDir())).settings
+    return (await readAppSettings(this.deps.userDataDir(), this.proxyUrlOptions())).settings
+  }
+
+  private saveSettings(settings: AppSettings): Promise<void> {
+    return writeAppSettings(this.deps.userDataDir(), settings, this.proxyUrlOptions())
+  }
+
+  private managedConfig(): Promise<ManagedProxyInfo | null> {
+    return loadManagedConfig({
+      platform: this.deps.platform,
+      env: this.env(),
+      isPackaged: this.isPackaged(),
+      warn: this.deps.warn
+    })
   }
 
   private async secretView(): Promise<StoredSecretsView> {
-    const bag = await this.deps.secrets.readBag()
-    return {
-      xaiApiKey: bag.xaiApiKey,
-      openaiApiKey: bag.openaiApiKey,
-      xaiOAuth: Boolean(bag.xaiOAuth)
-    }
+    return toSecretsView(await this.deps.secrets.readBag())
+  }
+
+  private proxyUrlOptions(): { isPackaged: boolean; env: NodeJS.ProcessEnv } {
+    return { isPackaged: this.isPackaged(), env: this.env() }
+  }
+
+  private isPackaged(): boolean {
+    return this.deps.isPackaged ?? true
   }
 
   private env(): NodeJS.ProcessEnv {

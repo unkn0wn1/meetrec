@@ -5,8 +5,8 @@ import type { TranscriptDocument } from '../transcript/parse'
 import type { ActiveAuth } from './auth'
 import type { SttCheckpointFingerprint, SttCheckpointTrackLayout } from './stt-checkpoint'
 import {
-  STT_CHUNK_MAX_SECONDS,
   STT_CHUNK_OVERLAP_SECONDS,
+  effectiveSttChunkMaxSeconds,
   needsSttSplit,
   splitPreparedMp3,
   sttBytesPerSecond,
@@ -68,7 +68,7 @@ export function buildSttCheckpoint(input: {
       audioMtimeMs: input.sourceStat.mtimeMs,
       provider: input.auth.provider,
       model: input.auth.model,
-      chunkMaxSeconds: STT_CHUNK_MAX_SECONDS,
+      chunkMaxSeconds: effectiveSttChunkMaxSeconds(input.auth.proxyCapabilities?.maxChunkSeconds),
       overlapSeconds: STT_CHUNK_OVERLAP_SECONDS,
       totalChunks: input.totalChunks,
       audioChannels: input.audioChannels,
@@ -151,10 +151,13 @@ export async function transcribeDualTrackAudio(
       const durationSec = await resolveTrackDurationSec(track.path, bitrate, input.probeDurationSec)
       timelineEndSec = Math.max(timelineEndSec, durationSec)
 
-      if (needsSttSplit(info.size, durationSec)) {
+      const limits = input.auth.proxyCapabilities
+      if (needsSttSplit(info.size, durationSec, limits)) {
         const split = await splitPreparedMp3(track.path, {
           bitrate,
           durationSec,
+          maxUploadBytes: limits?.maxUploadBytes,
+          maxChunkSec: limits?.maxChunkSeconds,
           filePrefix: track.prefix
         })
         timelineEndSec = Math.max(timelineEndSec, split.timelineEndSec)

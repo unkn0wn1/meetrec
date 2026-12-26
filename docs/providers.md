@@ -6,11 +6,12 @@ Settings stores **one Voice default** and **one AI default**. They can be the sa
 
 An older file that only has `provider` is rewritten the first time Settings loads. Both defaults become that id. A missing or unknown id becomes `xai-key`. With no cached catalog, a model id outside the seed list is replaced with that provider’s seed for the role. With a catalog, the current id stays when it is still listed; otherwise the first seed that appears in the list; otherwise the first listed id.
 
-| Id          | Auth                                                        | STT                  | Summary     |
-| ----------- | ----------------------------------------------------------- | -------------------- | ----------- |
-| `xai-oauth` | Device-code OAuth (`auth.x.ai`), SuperGrok Heavy / eligible | xAI `/v1/stt`        | Grok chat   |
-| `xai-key`   | API key (Settings or env `XAI_API_KEY`)                     | xAI `/v1/stt`        | Grok chat   |
-| `openai`    | API key (Settings or env `OPENAI_API_KEY`)                  | OpenAI transcription | OpenAI chat |
+| Id          | Auth                                                        | STT                              | Summary                      |
+| ----------- | ----------------------------------------------------------- | -------------------------------- | ---------------------------- |
+| `org-proxy` | Org proxy OAuth 2.0 + PKCE (short-lived JWT + rotating RT)  | Proxy `/v1/audio/transcriptions` | Proxy `/v1/chat/completions` |
+| `xai-oauth` | Device-code OAuth (`auth.x.ai`), SuperGrok Heavy / eligible | xAI `/v1/stt`                    | Grok chat                    |
+| `xai-key`   | API key (Settings or env `XAI_API_KEY`)                     | xAI `/v1/stt`                    | Grok chat                    |
+| `openai`    | API key (Settings or env `OPENAI_API_KEY`)                  | OpenAI transcription             | OpenAI chat                  |
 
 OpenRouter and Anthropic are not registered. A later provider is a new id, a registry row (roles, models, credential form), a token resolver, and a family adapter.
 
@@ -56,4 +57,11 @@ Main stores refresh and access tokens in `userData/secrets.bin` via Electron `sa
 - Transcribe stays off until the Voice default is configured and Live. Generate summary stays off until the AI default is configured and Live. Pressing Test is not required before those actions.
 - Secrets and OAuth tokens live in Electron main only. The renderer holds a key only while the password field is being typed.
 - A saved key wins over the matching environment variable. The environment applies whenever that provider has no saved key, even if it is not a default. A job still resolves a token only for the provider selected for that role.
-- `settings:get` returns `{ voiceProviderId, aiProviderId, cards, canTranscribe, canSummarize, voiceGate, aiGate, xaiKeySource, openaiKeySource, oauthPending, oauthUserCode, verificationUrl, oauthExpiresAt, oauthIntervalSec }`. Each card includes its label, credential form, cached model choices (empty until listed), the selected model ids, Live state, and the last Voice and AI probe. Cards do not include keys or tokens.
+- `settings:get` returns `{ voiceProviderId, aiProviderId, cards, canTranscribe, canSummarize, voiceGate, aiGate, xaiKeySource, openaiKeySource, oauthPending, oauthUserCode, verificationUrl, oauthExpiresAt, oauthIntervalSec, proxy, destination, autoRecord, silenceAutoStop, silenceAutoStopSeconds, capture }`. Each card includes its label, credential form, cached model choices (empty until listed), the selected model ids, Live state, and the last Voice and AI probe. Cards do not include keys or tokens.
+
+## Organization proxy (`org-proxy`)
+
+- Discovers `GET <proxyUrl>/.well-known/meetrec-proxy.json` (`10s` timeout) using the SSRF-hardened, DNS-pinned HTTP client, validating schema version `1`, `authMethod === 'pkce'`, models, capabilities (`diarize`, `maxUploadBytes`, `maxChunkSeconds`), and same-origin URLs.
+- Signs in via the shared OAuth 2.0 PKCE S256 + `127.0.0.1` loopback core (`electron/domains/oauth/`), storing only short-lived proxy tokens (`proxyOAuth`) in `secrets.bin` via `safeStorage` and non-secret proxy config in `settings.json`.
+- Routes STT, chat, probes, and `/v1/models` through `${baseUrl}/v1/...`, respecting `capabilities.diarize`, `capabilities.maxUploadBytes`, and `capabilities.maxChunkSeconds`. On HTTP `401` (e.g. token expiry mid-3-hour multi-chunk STT), performs one serialized, deduplicated `refresh_token` rotation and retries the request once with the new access token.
+- Optional IT pre-configuration (`%PROGRAMDATA%\meetrec\managed.json` on Windows, `/etc/meetrec/managed.json` on Linux, or `MEETREC_MANAGED_CONFIG_PATH` in tests) supplies `{ proxyUrl, orgName?, lockProvider? }` validated through `validateProxyUrl()`.

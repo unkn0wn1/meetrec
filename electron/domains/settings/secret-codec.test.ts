@@ -7,6 +7,7 @@ describe('secret bag codec', () => {
       xaiApiKey: 'saved',
       openaiApiKey: null,
       xaiOAuth: null,
+      proxyOAuth: null,
       googleClientSecret: null,
       googleConnections: [],
       microsoftConnections: []

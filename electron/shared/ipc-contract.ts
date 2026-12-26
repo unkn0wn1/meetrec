@@ -20,7 +20,36 @@ import type {
 } from './capture-contract'
 import type { CloudSetUploadInput, CloudUploadInput, CloudUploadResult } from './cloud-contract'
 import type { RecordingDestination } from './destination'
+import type {
+  ManagedProxyInfo,
+  ProxyCapabilities,
+  ProxyDiscoveryInfo,
+  ProxySettingsView
+} from './proxy-contract'
 import type { SearchHit, SearchScheduleInput, SearchSnapshot } from './search-contract'
+import {
+  SILENCE_AUTO_STOP_SECONDS_DEFAULT,
+  SILENCE_AUTO_STOP_SECONDS_MAX,
+  SILENCE_AUTO_STOP_SECONDS_MIN,
+  type CredentialKind,
+  type KeySource,
+  type LiveState,
+  type ModelOption,
+  type ProbeState,
+  type ProviderCardStatus,
+  type ProviderId,
+  type ProviderRole,
+  type RoleProbe,
+  type SetModelInput,
+  type SettingsStatus,
+  type SilenceAutoStopInput
+} from './settings-contract'
+
+export {
+  SILENCE_AUTO_STOP_SECONDS_DEFAULT,
+  SILENCE_AUTO_STOP_SECONDS_MAX,
+  SILENCE_AUTO_STOP_SECONDS_MIN
+}
 
 export type {
   AudioChannels,
@@ -28,11 +57,27 @@ export type {
   CaptureDeviceList,
   CaptureDeviceSelection,
   CaptureMode,
+  CredentialKind,
+  KeySource,
+  LiveState,
+  ManagedProxyInfo,
+  ModelOption,
+  ProbeState,
+  ProviderCardStatus,
+  ProviderId,
+  ProviderRole,
+  ProxyCapabilities,
+  ProxyDiscoveryInfo,
+  ProxySettingsView,
   RecordingDestination,
   RecordingLevels,
   RecordingPhase,
   RecordingRecoveryNotice,
-  RecoveredRecordingView
+  RecoveredRecordingView,
+  RoleProbe,
+  SetModelInput,
+  SettingsStatus,
+  SilenceAutoStopInput
 }
 
 export const IPC = {
@@ -62,6 +107,10 @@ export const IPC = {
   settingsStartXaiOAuth: 'settings:startXaiOAuth',
   settingsPollXaiOAuth: 'settings:pollXaiOAuth',
   settingsSignOutXaiOAuth: 'settings:signOutXaiOAuth',
+  settingsDiscoverProxy: 'settings:discoverProxy',
+  settingsConnectProxy: 'settings:connectProxy',
+  settingsCancelProxyConnect: 'settings:cancelProxyConnect',
+  settingsSignOutProxy: 'settings:signOutProxy',
   settingsValidate: 'settings:validate',
   settingsSetDestination: 'settings:setDestination',
   settingsSetAutoRecord: 'settings:setAutoRecord',
@@ -209,85 +258,6 @@ export interface LibraryJobProgress {
   startedAt: number
 }
 
-export type ProviderId = 'xai-oauth' | 'xai-key' | 'openai'
-
-export type ProviderRole = 'voice' | 'ai'
-
-export type KeySource = 'settings' | 'env' | 'none'
-
-export type LiveState = 'unknown' | 'ok' | 'bad'
-
-export type ProbeState = 'idle' | 'pass' | 'fail' | 'na'
-
-export type CredentialKind = 'xai-oauth' | 'xai-key' | 'openai-key'
-
-export interface RoleProbe {
-  state: ProbeState
-  message: string
-}
-
-export interface ModelOption {
-  id: string
-  label: string
-}
-
-export interface ProviderCardStatus {
-  id: ProviderId
-  label: string
-  credential: CredentialKind
-  configured: boolean
-  statusLabel: string
-  supportsVoice: boolean
-  supportsAi: boolean
-  voiceModels: ModelOption[]
-  aiModels: ModelOption[]
-  voiceModel: string
-  aiModel: string
-  isVoiceDefault: boolean
-  isAiDefault: boolean
-  live: LiveState
-  liveMessage: string
-  voiceProbe: RoleProbe
-  aiProbe: RoleProbe
-}
-
-export const SILENCE_AUTO_STOP_SECONDS_MIN = 30
-export const SILENCE_AUTO_STOP_SECONDS_MAX = 600
-export const SILENCE_AUTO_STOP_SECONDS_DEFAULT = 120
-
-export interface SilenceAutoStopInput {
-  enabled: boolean
-  seconds: number
-}
-
-export interface SettingsStatus {
-  voiceProviderId: ProviderId
-  aiProviderId: ProviderId
-  cards: ProviderCardStatus[]
-  canTranscribe: boolean
-  canSummarize: boolean
-  voiceGate: string | null
-  aiGate: string | null
-  xaiKeySource: KeySource
-  openaiKeySource: KeySource
-  oauthPending: boolean
-  oauthUserCode: string | null
-  verificationUrl: string | null
-  oauthExpiresAt: number | null
-  oauthIntervalSec: number | null
-  destination: RecordingDestination
-  autoRecord: boolean
-  silenceAutoStop: boolean
-  silenceAutoStopSeconds: number
-  capture: CaptureDeviceSelection
-}
-
-export interface SetModelInput {
-  providerId: ProviderId
-  role: ProviderRole
-  modelId: string
-}
-
 export type UpdatePhase =
   | 'idle'
   | 'unsupported'
@@ -363,6 +333,10 @@ export interface MeetrecApi {
     startXaiOAuth: () => Promise<SettingsStatus>
     pollXaiOAuth: () => Promise<SettingsStatus>
     signOutXaiOAuth: () => Promise<SettingsStatus>
+    discoverProxy: (proxyUrl: string) => Promise<ProxyDiscoveryInfo>
+    connectProxy: (proxyUrl?: string) => Promise<SettingsStatus>
+    cancelProxyConnect: () => Promise<SettingsStatus>
+    signOutProxy: () => Promise<SettingsStatus>
     validate: () => Promise<SettingsStatus>
     setDestination: (destination: RecordingDestination) => Promise<SettingsStatus>
     setAutoRecord: (enabled: boolean) => Promise<SettingsStatus>
