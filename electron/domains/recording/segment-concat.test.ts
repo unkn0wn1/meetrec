@@ -1,7 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveFfmpegBinary } from '../../capture/ffmpeg-binary'
+import { runFfmpeg } from '../../capture/ffmpeg-run'
 import { LIBRARY_AUDIO_TMP_FILE } from './layout'
 import {
   CONCAT_MANIFEST_FILE,
@@ -60,7 +72,7 @@ describe('segment concat helpers', () => {
     expect(() => escapeConcatPath('/tmp/bad\npath/seg-00000.mp3')).toThrow()
   })
 
-  it('builds stream-copy concat args with zero re-encoding', () => {
+  it('builds stream-copy concat args with explicit mp3 format and zero re-encoding', () => {
     expect(concatMp3Args('/rec/segments/concat-list.txt', '/rec/audio.mp3.tmp')).toEqual([
       '-hide_banner',
       '-y',
@@ -72,6 +84,8 @@ describe('segment concat helpers', () => {
       '/rec/segments/concat-list.txt',
       '-c',
       'copy',
+      '-f',
+      'mp3',
       '/rec/audio.mp3.tmp'
     ])
   })
@@ -186,4 +200,83 @@ size=N/A time=02:03:04.25 bitrate=N/A speed=950x
     expect(existsSync(join(segDir, 'seg-00000.mp3'))).toBe(true)
     expect(existsSync(join(segDir, 'seg-00001.mp3'))).toBe(true)
   })
+
+  it('concatenates real MP3 segments via real ffmpeg into audio.mp3.tmp -> audio.mp3 with probed duration > 0', async (ctx) => {
+    const ffmpeg = await findTestFfmpeg()
+    if (!ffmpeg) {
+      ctx.skip()
+      return
+    }
+
+    const dir = tempDir()
+    const segDir = join(dir, 'segments')
+    mkdirSync(segDir, { recursive: true })
+    const outPath = join(dir, 'audio.mp3')
+
+    for (const index of [0, 1, 2]) {
+      const segPath = join(segDir, `seg-0000${index}.mp3`)
+      await runFfmpeg(
+        ffmpeg,
+        [
+          '-hide_banner',
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'anullsrc=r=48000:cl=stereo',
+          '-t',
+          '0.5',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '96k',
+          segPath
+        ],
+        'Failed to generate test MP3 segment'
+      )
+    }
+
+    const result = await finalizeSegmentsToMp3({
+      segmentsDir: segDir,
+      outputPath: outPath,
+      resolveFfmpeg: async () => ffmpeg
+    })
+
+    expect(existsSync(outPath)).toBe(true)
+    expect(statSync(outPath).size).toBeGreaterThan(0)
+    expect(existsSync(join(dir, LIBRARY_AUDIO_TMP_FILE))).toBe(false)
+    expect(existsSync(join(segDir, CONCAT_MANIFEST_FILE))).toBe(false)
+    expect(result.segmentCount).toBe(3)
+    expect(result.bytes).toBe(statSync(outPath).size)
+    expect(result.durationMs).not.toBeNull()
+    expect(result.durationMs ?? 0).toBeGreaterThan(0)
+  })
 })
+
+async function findTestFfmpeg(): Promise<string | null> {
+  const candidates: string[] = []
+  if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH)
+  const repoRoot = join(new URL('../../..', import.meta.url).pathname)
+  candidates.push(
+    join(
+      repoRoot,
+      'vendor',
+      'ffmpeg',
+      process.platform === 'win32' ? 'win-x64' : 'linux-x64',
+      process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+    )
+  )
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      // Try next candidate.
+    }
+  }
+  try {
+    return await resolveFfmpegBinary()
+  } catch {
+    return null
+  }
+}

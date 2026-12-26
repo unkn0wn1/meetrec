@@ -86,6 +86,8 @@ export function concatMp3Args(manifestPath: string, tmpOutputPath: string): stri
     manifestPath,
     '-c',
     'copy',
+    '-f',
+    'mp3',
     tmpOutputPath
   ]
 }
@@ -202,7 +204,9 @@ export async function finalizeSegmentsToMp3(
   }
 
   const finalInfo = await stat(options.outputPath)
-  const probe = options.probeDurationMs ?? ((path: string) => probeMp3DurationMs(path))
+  const probe =
+    options.probeDurationMs ??
+    ((path: string) => probeMp3DurationMs(path, { resolveFfmpeg: options.resolveFfmpeg }))
   const durationMs = await probe(options.outputPath)
   return {
     outputPath: options.outputPath,

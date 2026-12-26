@@ -61,6 +61,7 @@ export async function scanRecordings(
   const stored: StoredRecording[] = []
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
+    if (await isHiddenFromScan(recordingsDir, entry.name, options)) continue
     const loaded = await loadFolder(recordingsDir, entry.name)
     if (loaded) stored.push(loaded)
   }
@@ -228,6 +229,21 @@ function isExcludedRecording(id: string, options?: LibraryEncodeOptions): boolea
   if (options.excludeRecordingId && options.excludeRecordingId === id) return true
   const active = options.getActiveRecordingId?.()
   return Boolean(active && active === id)
+}
+
+async function isHiddenFromScan(
+  recordingsDir: string,
+  id: string,
+  options?: LibraryEncodeOptions
+): Promise<boolean> {
+  if (isExcludedRecording(id, options)) return true
+  const layout = recordingLayout(recordingsDir, id)
+  if (!(await hasSessionJournal(layout.dir))) return false
+  const [mp3Size, wavSize] = await Promise.all([
+    byteSize(layout.audioPath),
+    byteSize(layout.captureAudioPath)
+  ])
+  return !(mp3Size !== null && mp3Size > 0) && !(wavSize !== null && wavSize > 0)
 }
 
 async function rememberMp3(recordingsDir: string, meta: RecordingMeta): Promise<void> {

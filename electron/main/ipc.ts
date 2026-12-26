@@ -43,7 +43,11 @@ export function registerAppIpc(
   ipcMain.handle(IPC.recordingDismissRecovered, () => {
     recovery.dismiss()
   })
-  ipcMain.handle(IPC.libraryList, () => library.list())
+  ipcMain.handle(IPC.libraryList, async () => {
+    const activeId = controller.recordingId()
+    const items = await library.list()
+    return activeId ? items.filter((item) => item.id !== activeId) : items
+  })
   ipcMain.handle(IPC.libraryDetail, async (_event, id: unknown) => {
     const cleanId = requireRecordingId(id)
     return toDetailView(await library.detail(cleanId))
