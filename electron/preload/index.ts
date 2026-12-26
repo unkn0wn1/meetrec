@@ -3,6 +3,7 @@ import type { CalendarStatus } from '../shared/calendar-contract'
 import type {
   LibraryJobProgress,
   MeetrecApi,
+  RecordingRecoveryNotice,
   RecordingStatus,
   UpdateSnapshot
 } from '../shared/ipc-contract'
@@ -25,7 +26,11 @@ const api: MeetrecApi = {
     start: () => ipcRenderer.invoke(IPC.recordingStart),
     stop: () => ipcRenderer.invoke(IPC.recordingStop),
     status: () => ipcRenderer.invoke(IPC.recordingStatus),
-    onChanged: (listener) => subscribe<RecordingStatus>(IPC.recordingChanged, listener)
+    recovered: () => ipcRenderer.invoke(IPC.recordingGetRecovered),
+    dismissRecovered: () => ipcRenderer.invoke(IPC.recordingDismissRecovered),
+    onChanged: (listener) => subscribe<RecordingStatus>(IPC.recordingChanged, listener),
+    onRecovered: (listener) =>
+      subscribe<RecordingRecoveryNotice | null>(IPC.recordingRecovered, listener)
   },
   calendar: {
     status: () => ipcRenderer.invoke(IPC.calendarStatus),

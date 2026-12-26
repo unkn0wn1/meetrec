@@ -16,6 +16,7 @@ import {
   type ProviderRole,
   type RecordingMetaView,
   type RecordingDestination,
+  type RecordingRecoveryNotice,
   type SettingsStatus
 } from '../shared/ipc-contract'
 import { parseSpeakerNames, requireProviderId, requireRecordingId } from './ipc-validation'
@@ -23,15 +24,25 @@ import type { RecordingController } from './recording-controller'
 
 export { stopRecording, type RecordingHooks }
 
+export interface RecoveryNoticePort {
+  get: () => RecordingRecoveryNotice | null
+  dismiss: () => void
+}
+
 export function registerAppIpc(
   controller: RecordingController,
   library: LibraryService,
   settings: SettingsService,
-  hooks: RecordingHooks = {}
+  hooks: RecordingHooks = {},
+  recovery: RecoveryNoticePort = { get: () => null, dismiss: () => undefined }
 ): void {
   ipcMain.handle(IPC.recordingStart, () => controller.start())
   ipcMain.handle(IPC.recordingStop, () => stopRecording(controller, hooks))
   ipcMain.handle(IPC.recordingStatus, () => controller.status())
+  ipcMain.handle(IPC.recordingGetRecovered, () => recovery.get())
+  ipcMain.handle(IPC.recordingDismissRecovered, () => {
+    recovery.dismiss()
+  })
   ipcMain.handle(IPC.libraryList, () => library.list())
   ipcMain.handle(IPC.libraryDetail, async (_event, id: unknown) => {
     const cleanId = requireRecordingId(id)

@@ -15,6 +15,7 @@ const router = useRouter()
 
 onMounted(() => {
   void library.refresh()
+  void library.loadRecoveryNotice()
   void settings.refreshAndValidate()
 })
 
@@ -29,6 +30,23 @@ function remove(id: string, removeCloud: boolean): void {
 
 <template>
   <AppShell title="Library">
+    <section
+      v-if="library.recoveryNotice && library.recoveryNotice.count > 0"
+      class="glass border-primary/30 bg-primary/10 px-4 py-3"
+      role="status"
+    >
+      <div class="flex items-center justify-between gap-3">
+        <p class="text-sm text-foreground">
+          Recovered {{ library.recoveryNotice.count }} interrupted
+          {{ library.recoveryNotice.count === 1 ? 'recording' : 'recordings' }} from a previous
+          session.
+        </p>
+        <Button size="sm" variant="outline" @click="library.dismissRecoveryNotice()">
+          Dismiss
+        </Button>
+      </div>
+    </section>
+
     <p v-if="library.error" class="text-sm text-destructive" role="alert">{{ library.error }}</p>
 
     <section v-if="library.items.length === 0 && !library.loading" class="glass p-8">

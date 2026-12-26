@@ -83,23 +83,38 @@ describe('planDshowCapture', () => {
 })
 
 describe('ffmpegArgs dshow', () => {
-  it('builds a stereo pcm mix without shell quotes', () => {
+  it('builds a stereo segmented MP3 mix with silencedetect and no shell quotes', () => {
     const plan = planDshowCapture(parseDshowAudioDevices(FFMPEG_DSHOW))
-    const args = ffmpegArgs(plan, 'C:\\rec\\audio.wav', 48000)
-    expect(args.filter((_, index) => args[index - 1] === '-f')).toEqual(['dshow', 'dshow'])
+    const args = ffmpegArgs(plan, 'C:\\rec\\segments\\seg-%05d.mp3', 48000)
+    expect(args.filter((_, index) => args[index - 1] === '-f')).toEqual([
+      'dshow',
+      'dshow',
+      'segment'
+    ])
     expect(args).toContain('audio=Microphone (Realtek(R) Audio)')
     expect(args).toContain('audio=Stereo Mix (Realtek(R) Audio)')
     expect(args.some((arg) => arg.includes('"'))).toBe(false)
     expect(args.some((arg) => arg.includes('amix=inputs=2'))).toBe(true)
-    expect(args).toContain('pcm_s16le')
-    expect(args.at(-1)).toBe('C:\\rec\\audio.wav')
+    expect(args.some((arg) => arg.includes('silencedetect=n=-45dB:d=2'))).toBe(true)
+    expect(args).toContain('libmp3lame')
+    expect(args).toContain('96k')
+    expect(args).toContain('-segment_time')
+    expect(args).toContain('10')
+    expect(args).toContain('-reset_timestamps')
+    expect(args).toContain('-segment_format')
+    expect(args).toContain('mp3')
+    expect(args.at(-1)).toBe('C:\\rec\\segments\\seg-%05d.mp3')
   })
 
-  it('records the microphone alone', () => {
+  it('records the microphone alone as mono segmented MP3 with -af silencedetect', () => {
     const plan = planDshowCapture([{ name: 'Microphone Array' }])
-    const args = ffmpegArgs(plan, 'audio.wav', 48000)
+    const args = ffmpegArgs(plan, 'segments/seg-%05d.mp3', 48000)
     expect(args.filter((_, index) => args[index - 1] === '-i')).toEqual(['audio=Microphone Array'])
     expect(args).not.toContain('-loopback')
-    expect(args).toContain('pcm_s16le')
+    expect(args).not.toContain('-filter_complex')
+    expect(args).toContain('-af')
+    expect(args).toContain('silencedetect=n=-45dB:d=2')
+    expect(args).toContain('libmp3lame')
+    expect(args[args.indexOf('-ac') + 1]).toBe('1')
   })
 })

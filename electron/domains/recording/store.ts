@@ -10,6 +10,7 @@ import {
   startedAtFromRecordingId
 } from './layout'
 import { emptyMeta, parseMeta, type RecordingMeta } from './meta'
+import { hasSessionJournal } from './session-journal'
 
 export interface RecordingFlags {
   hasTranscript: boolean
@@ -178,14 +179,15 @@ export async function migrateLibraryFolder(
 ): Promise<void> {
   const options = normalizeEncodeOptions(encodeOrOptions)
   if (isExcludedRecording(id, options)) return
+  const layout = recordingLayout(recordingsDir, id)
+  if (await hasSessionJournal(layout.dir)) return
   const meta = await readMeta(recordingsDir, id)
   if (!meta) return
-  const layout = recordingLayout(recordingsDir, id)
   const partial = join(layout.dir, LIBRARY_MP3_PARTIAL)
   const mp3Size = await byteSize(layout.audioPath)
   const wavSize = await byteSize(layout.captureAudioPath)
   if (mp3Size !== null && mp3Size > 0) {
-    if (isExcludedRecording(id, options)) return
+    if (isExcludedRecording(id, options) || (await hasSessionJournal(layout.dir))) return
     await rm(layout.captureAudioPath, { force: true }).catch(() => undefined)
     await rm(partial, { force: true }).catch(() => undefined)
     await rememberMp3(recordingsDir, meta)
@@ -193,7 +195,7 @@ export async function migrateLibraryFolder(
   }
   if (mp3Size === 0) await rm(layout.audioPath, { force: true }).catch(() => undefined)
   if (wavSize !== null && wavSize > 0) {
-    if (isExcludedRecording(id, options)) return
+    if (isExcludedRecording(id, options) || (await hasSessionJournal(layout.dir))) return
     try {
       if (options.encode) {
         await options.encode(layout.captureAudioPath, layout.audioPath)

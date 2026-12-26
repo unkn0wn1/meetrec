@@ -43,7 +43,7 @@ Linux records with ffmpeg against Pulse (PipeWire). Prefer a mix of the default 
 
 Windows records with ffmpeg. DirectShow mixes the mic and a Stereo Mix / loopback capture device. If `ffmpeg -devices` lists a `wasapi` demuxer whose help shows a loopback option, that path is used instead. If system audio is unavailable, capture stays mic-only (no extra mix graph) and the note tells the user that, including how to enable Stereo Mix or use a build with WASAPI loopback. That note is user-facing and must not contain a TODO. Live Windows smoke is manual.
 
-A recording is not done until Start writes `recordings/<id>/audio.wav` and Stop leaves a playable `audio.mp3`, deletes the WAV, and writes `meta.json`. Older flat `*.wav` and unencoded WAV files migrate in a deduplicated background job that skips the active recording (never synchronously blocking Library IPC). Transcription and summary HTTP stay in main.
+A recording is not done until Start writes rolling 10-second MP3 segments under `recordings/<id>/segments/seg-%05d.mp3` with an atomic `recordings/<id>/session.json` journal, and Stop leaves a playable `audio.mp3` (via atomic stream-copy concat or single-segment copy), commits `meta.json` with real probed duration, and removes `session.json` and `segments/`. Startup crash recovery finalizes leftover `session.json` or orphaned `segments/` folders and notifies Library. Older flat `*.wav` and unencoded WAV files still migrate in a deduplicated background job that skips the active recording and any folder with an active `session.json` (never synchronously blocking Library IPC). Transcription and summary HTTP stay in main.
 
 ## Docs
 

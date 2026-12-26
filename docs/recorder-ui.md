@@ -22,6 +22,7 @@
 ## Library
 
 - Rows show title or date, duration, and whether Transcript and Summary are missing or ready. A **Drive** or **OneDrive** badge appears when that recording’s `meta.json` has an upload file id. Local files stay the copy of record. A recording started from a calendar event uses the event title.
+- When startup crash recovery salvages one or more interrupted recordings from a previous session, Library shows a dismissible notice above the list.
 - Click a row to open **Recording detail** in the same window.
 - When meeting search is on, a row can show a search icon beside delete: a spinner while indexing, a check when the transcript is in the index, or an alert that retries that row. The icon is hidden when search is off.
 
@@ -64,14 +65,16 @@ Under Electron `userData` (on Linux, `~/.config/meetrec`):
 
 ```
 recordings/<id>/
-  meta.json          # id, startedAt, endedAt, durationMs, speakers[], topic?, paths
-  audio.mp3          # durable mix after Stop
+  meta.json          # id, startedAt, endedAt, durationMs, speakers[], topic?, recovered?, paths
+  audio.mp3          # durable mix after Stop (stream-copied from segments)
+  segments/          # rolling 10s MP3 segments (removed after audio.mp3 + meta.json commit)
+  session.json       # atomic active-session journal (removed after audio.mp3 + meta.json commit)
   transcript.json    # STT result and diarization segments
   summary.md         # minutes and actions
   search.json        # optional; pending, indexed, or error after meeting search
 ```
 
-`audio.wav` exists only while a recording is in progress, and on a folder whose MP3 encode failed. Older flat `*.wav` files are moved into folders on the first library scan when that is possible. A folder that still has `audio.wav` and no `audio.mp3` is encoded on that scan. A failed encode leaves the WAV, and the recording still lists.
+Legacy `audio.wav` files and older flat `*.wav` files migrate to `audio.mp3` in a deduplicated background job that skips the active recording and any folder containing an active `session.json`. A failed legacy encode leaves the WAV, and the recording still lists.
 
 ## Providers (main process only)
 

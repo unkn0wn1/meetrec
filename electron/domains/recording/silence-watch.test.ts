@@ -6,6 +6,8 @@ import {
   PCM_WINDOW_BYTES,
   SILENCE_RMS_FLOOR,
   advanceSilence,
+  computeSilenceTimerDelayMs,
+  createEventSilenceWatch,
   createSilenceWatch,
   pcmDataOffset,
   readLastPcmWindow,
@@ -173,6 +175,72 @@ describe('silence watch loop', () => {
     release(new Int16Array(8))
     await flush()
     expect(trips).toBe(0)
+  })
+})
+
+describe('event-driven silencedetect watch', () => {
+  it('respects grace period when silence starts at t=0 and accounts for detection delay', () => {
+    // threshold=30s -> grace=15s. Silence starts at 0s, detected at 2s -> trips at 45s (43s remaining).
+    expect(
+      computeSilenceTimerDelayMs({
+        startedAtMs: 0,
+        nowMs: 2_000,
+        eventAtSec: 0,
+        thresholdSeconds: 30
+      })
+    ).toBe(43_000)
+
+    // After grace (at 60s), detected at 62s -> trips at 90s (28s remaining).
+    expect(
+      computeSilenceTimerDelayMs({
+        startedAtMs: 0,
+        nowMs: 62_000,
+        eventAtSec: 60,
+        thresholdSeconds: 30
+      })
+    ).toBe(28_000)
+  })
+
+  it('schedules a single timer on silence-start, cancels on silence-end, and trips once', () => {
+    let now = 20_000
+    const scheduled: { fn: () => void; delay: number; cancelled: boolean }[] = []
+    let trips = 0
+
+    const watch = createEventSilenceWatch({
+      startedAtMs: 0,
+      thresholdSeconds: 30,
+      now: () => now,
+      scheduleOnce: (fn, delay) => {
+        const entry = { fn, delay, cancelled: false }
+        scheduled.push(entry)
+        return () => {
+          entry.cancelled = true
+        }
+      },
+      onTrip: () => {
+        trips += 1
+      }
+    })
+
+    watch.onEvent({ type: 'silence-start', atSec: 18, durationSec: null })
+    expect(watch.isSilent()).toBe(true)
+    expect(scheduled.at(-1)?.delay).toBe(28_000)
+
+    // Sound resumes -> cancels pending timer.
+    watch.onEvent({ type: 'silence-end', atSec: 25, durationSec: 7 })
+    expect(watch.isSilent()).toBe(false)
+    expect(scheduled.at(-1)?.cancelled).toBe(true)
+
+    // New silence period runs to completion.
+    now = 50_000
+    watch.onEvent({ type: 'silence-start', atSec: 48, durationSec: null })
+    expect(scheduled.at(-1)?.delay).toBe(28_000)
+    scheduled.at(-1)?.fn()
+    expect(trips).toBe(1)
+
+    // Further events after trip are ignored.
+    watch.onEvent({ type: 'silence-start', atSec: 90, durationSec: null })
+    expect(trips).toBe(1)
   })
 })
 

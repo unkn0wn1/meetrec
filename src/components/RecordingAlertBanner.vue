@@ -26,7 +26,7 @@ const unexpectedError = computed(() => (!recording.isRecording ? recording.error
       <Button
         size="sm"
         variant="destructive"
-        :disabled="recording.busy || recording.isStopping"
+        :disabled="recording.busy || recording.isSaving"
         @click="recording.stop()"
       >
         Stop &amp; Save

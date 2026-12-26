@@ -1,36 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AudioCapture, CaptureExitEvent, CaptureStartOptions } from '../../capture'
+import type {
+  AudioCapture,
+  CaptureExitEvent,
+  CaptureSilenceEvent,
+  CaptureStartOptions
+} from '../../capture'
 import type { RecordingStatus } from '../../shared/ipc-contract'
 import { recordingLayout } from './layout'
 import { RecordingController, type UnexpectedStopEvent } from './recording-controller'
+import { hasSessionJournal, readSessionJournal } from './session-journal'
 import { readMeta, writeMeta } from './store'
-
-function pcmWavBuffer(
-  sampleRate: number,
-  channels: number,
-  bits: number,
-  pcmBytes: number,
-  headerDataSize = pcmBytes
-): Buffer {
-  const buffer = Buffer.alloc(44 + pcmBytes)
-  buffer.write('RIFF', 0)
-  buffer.writeUInt32LE(Math.min(0xffffffff, 36 + headerDataSize), 4)
-  buffer.write('WAVE', 8)
-  buffer.write('fmt ', 12)
-  buffer.writeUInt32LE(16, 16)
-  buffer.writeUInt16LE(1, 20)
-  buffer.writeUInt16LE(channels, 22)
-  buffer.writeUInt32LE(sampleRate, 24)
-  buffer.writeUInt32LE(sampleRate * channels * (bits / 8), 28)
-  buffer.writeUInt16LE(channels * (bits / 8), 32)
-  buffer.writeUInt16LE(bits, 34)
-  buffer.write('data', 36)
-  buffer.writeUInt32LE(headerDataSize >>> 0, 40)
-  return buffer
-}
 
 describe('RecordingController', () => {
   const dirs: string[] = []
@@ -46,7 +28,7 @@ describe('RecordingController', () => {
     return root
   }
 
-  it('rejects start() while stop() is finalizing and deduplicates concurrent stop() calls', async () => {
+  it('rejects start() while stop() is finalizing, deduplicates stop(), emits finalizing phase, and cleans session.json only after audio.mp3 + meta.json commit', async () => {
     const root = makeRoot()
     let releaseStop!: () => void
     const stopGate = new Promise<void>((resolve) => {
@@ -58,8 +40,9 @@ describe('RecordingController', () => {
     const capture: AudioCapture = {
       async start(opts) {
         activeOutPath = opts.outPath
-        writeFileSync(opts.outPath, Buffer.alloc(128, 1))
-        return { captureMode: 'mix', note: null }
+        writeFileSync(join(dirname(opts.outPath), 'seg-00000.mp3'), 'seg0')
+        writeFileSync(join(dirname(opts.outPath), 'seg-00001.mp3'), 'seg1')
+        return { captureMode: 'mix', note: null, pid: 7777 }
       },
       async stop() {
         stopCalls += 1
@@ -69,22 +52,29 @@ describe('RecordingController', () => {
     }
 
     const statuses: RecordingStatus[] = []
+    let journalExistedDuringFinalize = false
     const controller = new RecordingController({
       recordingsDir: () => root,
       createCapture: () => capture,
       captureSupport: () => ({ platform: 'linux', supported: true, message: null }),
       assertCaptureSupported: () => undefined,
       readSilencePolicy: () => ({ enabled: false, seconds: 120 }),
-      encodeMp3: async (wav, mp3) => {
-        writeFileSync(mp3, 'mp3-data')
-        rmSync(wav)
+      finalizeSegments: async ({ outputPath, segmentsDir }) => {
+        journalExistedDuringFinalize = await hasSessionJournal(dirname(segmentsDir))
+        writeFileSync(outputPath, 'concat-mp3-data')
+        return { outputPath, bytes: 'concat-mp3-data'.length, segmentCount: 2, durationMs: 18_500 }
       }
     })
     controller.setOnChange((s) => statuses.push(s))
 
     await controller.start()
-    const id = controller.recordingId()
-    expect(id).not.toBeNull()
+    const id = controller.recordingId()!
+    const layout = recordingLayout(root, id)
+    expect(await hasSessionJournal(layout.dir)).toBe(true)
+    const journal = await readSessionJournal(layout.dir)
+    expect(journal?.format).toBe('mp3-segments')
+    expect(journal?.pid).toBe(7777)
+    expect(journal?.status).toBe('recording')
 
     const stop1 = controller.stop()
     const stop2 = controller.stop()
@@ -97,27 +87,31 @@ describe('RecordingController', () => {
     releaseStop()
     const [r1, r2] = await Promise.all([stop1, stop2])
     expect(r1).toEqual(r2)
+    expect(r1.durationMs).toBe(18_500)
     expect(stopCalls).toBe(1)
+    expect(journalExistedDuringFinalize).toBe(true)
     expect(controller.status().phase).toBe('idle')
     expect(controller.recordingId()).toBeNull()
-    expect(statuses.map((s) => s.phase)).toEqual(['recording', 'stopping', 'idle'])
+    expect(statuses.map((s) => s.phase)).toEqual(['recording', 'stopping', 'finalizing', 'idle'])
+    expect(await hasSessionJournal(layout.dir)).toBe(false)
+    expect(existsSync(layout.segmentsDir)).toBe(false)
+    const meta = await readMeta(root, id)
+    expect(meta?.durationMs).toBe(18_500)
+    expect(meta?.paths.audio).toBe('audio.mp3')
   })
 
-  it('salvages unexpected mid-meeting exit using real WAV PCM duration rather than wall clock', async () => {
+  it('salvages unexpected mid-meeting exit from surviving MP3 segments with real probed duration', async () => {
     const root = makeRoot()
     let exitHook: ((event: CaptureExitEvent) => void) | undefined
     const startMs = Date.parse('2026-09-24T10:00:00.000Z')
     const crashMs = startMs + 75_000
     let clock = startMs
 
-    // 1 second of 48 kHz stereo 16-bit PCM = 192,000 bytes + 44-byte WAV header.
-    const oneSecondWav = pcmWavBuffer(48000, 2, 16, 192_000)
-
     const capture: AudioCapture = {
       async start(opts: CaptureStartOptions) {
         exitHook = opts.onUnexpectedExit
-        writeFileSync(opts.outPath, oneSecondWav)
-        return { captureMode: 'mix', note: null }
+        writeFileSync(join(dirname(opts.outPath), 'seg-00000.mp3'), 'salvaged-segment-0')
+        return { captureMode: 'mix', note: null, pid: 1234 }
       },
       async stop() {
         throw new Error('should not be called after unexpected exit')
@@ -133,16 +127,14 @@ describe('RecordingController', () => {
       assertCaptureSupported: () => undefined,
       readSilencePolicy: () => ({ enabled: false, seconds: 120 }),
       now: () => clock,
-      encodeMp3: async (wav, mp3) => {
-        writeFileSync(mp3, 'salvaged-mp3')
-        rmSync(wav)
-      }
+      probeDurationMs: async () => 10_000
     })
     controller.setOnChange((s) => statuses.push(s))
     controller.setOnUnexpectedStop((e) => unexpected.push(e))
 
     await controller.start()
     const id = controller.recordingId()!
+    const layout = recordingLayout(root, id)
 
     clock = crashMs + 600_000
     exitHook?.({ reason: 'device unplugged', exitedAtMs: crashMs, code: 1, signal: null })
@@ -156,53 +148,66 @@ describe('RecordingController', () => {
     ])
 
     const meta = await readMeta(root, id)
-    expect(meta?.durationMs).toBe(1000)
+    expect(meta?.durationMs).toBe(10_000)
     expect(meta?.endedAt).toBe(new Date(crashMs).toISOString())
     expect(meta?.paths.audio).toBe('audio.mp3')
-    expect(readFileSync(recordingLayout(root, id).audioPath, 'utf8')).toBe('salvaged-mp3')
+    expect(readFileSync(layout.audioPath, 'utf8')).toBe('salvaged-segment-0')
+    expect(await hasSessionJournal(layout.dir)).toBe(false)
+    expect(existsSync(layout.segmentsDir)).toBe(false)
   })
 
-  it('computes salvaged PCM duration even when ffmpeg crashed with an unclosed 0-byte WAV header', async () => {
-    const root = makeRoot()
-    let exitHook: ((event: CaptureExitEvent) => void) | undefined
-    const startMs = Date.parse('2026-09-24T10:00:00.000Z')
-    const crashMs = startMs + 50_000
+  it('triggers silence auto-stop via live silencedetect events without disk polling', async () => {
+    vi.useFakeTimers()
+    try {
+      const root = makeRoot()
+      let silenceHook: ((event: CaptureSilenceEvent) => void) | undefined
+      const startMs = Date.parse('2026-09-24T10:00:00.000Z')
+      vi.setSystemTime(startMs)
 
-    // Header has placeholder 0xffffffff data size, with 1s of PCM bytes written on disk.
-    const unclosedWav = pcmWavBuffer(48000, 2, 16, 192_000, 0xffffffff)
-
-    const capture: AudioCapture = {
-      async start(opts: CaptureStartOptions) {
-        exitHook = opts.onUnexpectedExit
-        writeFileSync(opts.outPath, unclosedWav)
-        return { captureMode: 'mix', note: null }
-      },
-      async stop() {
-        throw new Error('unused')
+      const capture: AudioCapture = {
+        async start(opts: CaptureStartOptions) {
+          silenceHook = opts.onSilenceEvent
+          writeFileSync(join(dirname(opts.outPath), 'seg-00000.mp3'), 'quiet-audio')
+          return { captureMode: 'mix', note: null, pid: 2222 }
+        },
+        async stop() {
+          return { outPath: '', durationMs: 35_000, captureMode: 'mix', note: null }
+        }
       }
+
+      const stopRequested = vi.fn()
+      const controller = new RecordingController({
+        recordingsDir: () => root,
+        createCapture: () => capture,
+        captureSupport: () => ({ platform: 'linux', supported: true, message: null }),
+        assertCaptureSupported: () => undefined,
+        readSilencePolicy: () => ({ enabled: true, seconds: 30 }),
+        now: () => Date.now(),
+        probeDurationMs: async () => 35_000
+      })
+      controller.setSilenceStop(stopRequested)
+
+      await controller.start()
+
+      // Sound resumes before threshold -> cancels silence trip.
+      vi.advanceTimersByTime(20_000)
+      silenceHook?.({ type: 'silence-start', atSec: 18, durationSec: null })
+      vi.advanceTimersByTime(10_000)
+      silenceHook?.({ type: 'silence-end', atSec: 28, durationSec: 10 })
+      vi.advanceTimersByTime(30_000)
+      expect(stopRequested).not.toHaveBeenCalled()
+
+      // Sustained silence started at t=58s (detected at t=60s) -> 28s remaining until 30s threshold.
+      silenceHook?.({ type: 'silence-start', atSec: 58, durationSec: null })
+      vi.advanceTimersByTime(27_000)
+      expect(stopRequested).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(2_000)
+      expect(stopRequested).toHaveBeenCalledOnce()
+
+      await controller.stop()
+    } finally {
+      vi.useRealTimers()
     }
-
-    const controller = new RecordingController({
-      recordingsDir: () => root,
-      createCapture: () => capture,
-      captureSupport: () => ({ platform: 'linux', supported: true, message: null }),
-      assertCaptureSupported: () => undefined,
-      readSilencePolicy: () => ({ enabled: false, seconds: 120 }),
-      now: () => startMs,
-      encodeMp3: async (wav, mp3) => {
-        writeFileSync(mp3, 'mp3')
-        rmSync(wav)
-      }
-    })
-
-    await controller.start()
-    const id = controller.recordingId()!
-    exitHook?.({ reason: 'SIGKILL', exitedAtMs: crashMs, code: null, signal: 'SIGKILL' })
-    await controller.waitUntilSettled()
-
-    const meta = await readMeta(root, id)
-    expect(meta?.durationMs).toBe(1000)
-    expect(meta?.endedAt).toBe(new Date(crashMs).toISOString())
   })
 
   it('exposes isActive() and recordingId() while capture.start() is still in flight', async () => {
@@ -214,7 +219,7 @@ describe('RecordingController', () => {
 
     const capture: AudioCapture = {
       async start(opts) {
-        writeFileSync(opts.outPath, pcmWavBuffer(48000, 2, 16, 192_000))
+        writeFileSync(join(dirname(opts.outPath), 'seg-00000.mp3'), 'seg0')
         await startGate
         return { captureMode: 'mix', note: null }
       },
@@ -228,7 +233,8 @@ describe('RecordingController', () => {
       createCapture: () => capture,
       captureSupport: () => ({ platform: 'linux', supported: true, message: null }),
       assertCaptureSupported: () => undefined,
-      readSilencePolicy: () => ({ enabled: false, seconds: 120 })
+      readSilencePolicy: () => ({ enabled: false, seconds: 120 }),
+      probeDurationMs: async () => 1000
     })
 
     const starting = controller.start()
@@ -241,6 +247,7 @@ describe('RecordingController', () => {
     await starting
     expect(controller.recordingId()).toBe(idDuringStart)
     expect(controller.status().phase).toBe('recording')
+    await controller.stop()
   })
 
   it('stops started capture cleanly when writeMeta throws during start()', async () => {
@@ -253,7 +260,7 @@ describe('RecordingController', () => {
     }))
     const capture: AudioCapture = {
       async start(opts) {
-        writeFileSync(opts.outPath, pcmWavBuffer(48000, 2, 16, 192_000))
+        writeFileSync(join(dirname(opts.outPath), 'seg-00000.mp3'), 'seg0')
         return { captureMode: 'mix', note: null }
       },
       stop: stopSpy
@@ -287,7 +294,7 @@ describe('RecordingController', () => {
     const capture: AudioCapture = {
       async start(opts) {
         exitHook = opts.onUnexpectedExit
-        writeFileSync(opts.outPath, pcmWavBuffer(48000, 2, 16, 192_000))
+        writeFileSync(join(dirname(opts.outPath), 'seg-00000.mp3'), 'salvaged-during-start')
         return { captureMode: 'mix', note: null }
       },
       async stop() {
@@ -302,14 +309,11 @@ describe('RecordingController', () => {
       assertCaptureSupported: () => undefined,
       readSilencePolicy: () => ({ enabled: false, seconds: 120 }),
       now: () => startMs,
+      probeDurationMs: async () => 1000,
       writeMeta: async (dir, meta) => {
         await writeMeta(dir, meta)
         // Simulate ffmpeg dying before start() finishes publishing this.session.
         exitHook?.({ reason: 'pipe closed', exitedAtMs: crashMs, code: 1, signal: null })
-      },
-      encodeMp3: async (wav, mp3) => {
-        writeFileSync(mp3, 'salvaged-during-start')
-        rmSync(wav)
       }
     })
     controller.setOnUnexpectedStop((e) => unexpected.push(e))
