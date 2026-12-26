@@ -30,7 +30,13 @@ describe('proxy-http (DNS validation, IP pinning, and redirect rejection)', () =
       'fc00::1',
       'fe80::1',
       '::ffff:127.0.0.1',
-      '::ffff:169.254.169.254'
+      '::ffff:169.254.169.254',
+      '64:ff9b:1::a9fe:a9fe',
+      '64:ff9b:1::7f00:1',
+      '2002:7f00:1::1',
+      '2002:a9fe:a9fe::1',
+      '2002:a00:1::',
+      '2001:0::1'
     ]) {
       const family = badIp.includes(':') ? 6 : 4
       await expect(

@@ -169,7 +169,10 @@ export function isLoopbackIp(ip: string): boolean {
   ) {
     return true
   }
-  const mapped = extractEmbeddedIpv4(v6)
+  const mapped =
+    v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0 && v6[5] === 0xffff
+      ? ipv4FromPair(v6[6] ?? 0, v6[7] ?? 0)
+      : null
   return mapped !== null && mapped[0] === 127
 }
 
@@ -216,6 +219,8 @@ function isPrivateOrReservedIpv6(g: number[]): boolean {
   if ((g0 & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
   if ((g0 & 0xffc0) === 0xfec0) return true // fec0::/10 deprecated site-local
   if ((g0 & 0xff00) === 0xff00) return true // ff00::/8 multicast
+  if (g0 === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true // 64:ff9b:1::/48 RFC 8215 local-use NAT64
+  if (g0 === 0x2001 && g[1] === 0x0000) return true // 2001:0000::/32 Teredo tunneling
 
   const embedded = extractEmbeddedIpv4(g)
   if (embedded) return isPrivateOrReservedIpv4(embedded)
@@ -223,6 +228,10 @@ function isPrivateOrReservedIpv6(g: number[]): boolean {
 }
 
 function extractEmbeddedIpv4(g: number[]): [number, number, number, number] | null {
+  if (g[0] === 0x2002) {
+    // 2002::/16 6to4 embeds IPv4 in groups 1 and 2 (2002:AABB:CCDD::).
+    return ipv4FromPair(g[1] ?? 0, g[2] ?? 0)
+  }
   const isMapped =
     g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff
   const isTranslated =
@@ -231,8 +240,10 @@ function extractEmbeddedIpv4(g: number[]): [number, number, number, number] | nu
   const isNat64 =
     g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0
   if (!isMapped && !isTranslated && !isCompat && !isNat64) return null
-  const hi = g[6] ?? 0
-  const lo = g[7] ?? 0
+  return ipv4FromPair(g[6] ?? 0, g[7] ?? 0)
+}
+
+function ipv4FromPair(hi: number, lo: number): [number, number, number, number] {
   return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]
 }
 

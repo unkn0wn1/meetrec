@@ -111,13 +111,26 @@ describe('validateProxyUrl (SSRF & URL smuggling hardening)', () => {
       '[::ffff:169.254.169.254]',
       '[::ffff:100.64.0.1]',
       '[::ffff:0.0.0.0]',
-      '[64:ff9b::169.254.169.254]'
+      '[64:ff9b::169.254.169.254]',
+      '[64:ff9b:1::169.254.169.254]',
+      '[64:ff9b:1::7f00:1]',
+      '[64:ff9b:1::93.184.216.34]',
+      '[2002:7f00:1::]',
+      '[2002:a9fe:a9fe::]',
+      '[2002:a00:1::]',
+      '[2001:0::1]',
+      '[2001:0000:4136:e378:8000:63bf:3fff:fdd2]'
     ]) {
-      expect(() => validateProxyUrl(`https://${host}`), host).toThrow()
+      expect(() => validateProxyUrl(`https://${host}`, { isPackaged: true }), host).toThrow()
     }
 
     expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true)
     expect(isPrivateOrReservedIp('::ffff:169.254.169.254')).toBe(true)
+    expect(isPrivateOrReservedIp('64:ff9b:1::a9fe:a9fe')).toBe(true)
+    expect(isPrivateOrReservedIp('2002:a00:1::')).toBe(true)
+    expect(isPrivateOrReservedIp('2002:7f00:1::1')).toBe(true)
+    expect(isPrivateOrReservedIp('2001:0::1')).toBe(true)
+    expect(isPrivateOrReservedIp('2002:5db8:d822::1')).toBe(false)
     expect(isPrivateOrReservedIp('::ffff:93.184.216.34')).toBe(false)
     expect(isPrivateOrReservedIp('93.184.216.34')).toBe(false)
   })
