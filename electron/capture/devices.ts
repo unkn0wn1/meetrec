@@ -6,6 +6,7 @@ export interface AudioProbeController {
   start(options: AudioProbeOptions, platform?: NodeJS.Platform): Promise<boolean>
   stop(): Promise<void>
   isRunning(): boolean
+  generation(): number
 }
 
 export type StartPlatformProbeFn = (
@@ -76,6 +77,10 @@ export function createAudioProbeController(deps?: {
 
     isRunning(): boolean {
       return activeProbe !== null
+    },
+
+    generation(): number {
+      return probeGeneration
     }
   }
 }
@@ -99,4 +104,8 @@ export async function startAudioProbe(
 
 export async function stopAudioProbe(): Promise<void> {
   await defaultProbeController.stop()
+}
+
+export function audioProbeGeneration(): number {
+  return defaultProbeController.generation()
 }

@@ -1,5 +1,11 @@
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
-import { listCaptureDevices, startAudioProbe, stopAudioProbe } from '../capture'
+import {
+  audioProbeGeneration,
+  listCaptureDevices,
+  startAudioProbe,
+  stopAudioProbe,
+  type AudioProbeOptions
+} from '../capture'
 import { parseLibraryDeleteOptions } from '../domains/recording/delete-options'
 import { calendarSummary, type RecordingCalendarLink } from '../domains/recording/meta'
 import type { LibraryService } from '../domains/recording/library'
@@ -36,6 +42,39 @@ export interface RecoveryNoticePort {
 export interface CaptureProbePort {
   onLevels?: (levels: RecordingLevels) => void
   readSavedDevices?: () => Promise<CaptureDeviceSelection>
+  getGeneration?: () => number
+  startProbe?: (options: AudioProbeOptions) => Promise<void>
+}
+
+export async function startAudioProbeWithSavedDevices(input: {
+  rawSelection: unknown
+  isRecordingActive: () => boolean
+  readSavedDevices?: () => Promise<CaptureDeviceSelection>
+  onLevels?: (levels: RecordingLevels) => void
+  getGeneration?: () => number
+  startProbe?: (options: AudioProbeOptions) => Promise<void>
+}): Promise<boolean> {
+  if (input.isRecordingActive()) return false
+  const getGeneration = input.getGeneration ?? audioProbeGeneration
+  const startProbe = input.startProbe ?? startAudioProbe
+  const genBeforeRead = getGeneration()
+  const saved = (await input.readSavedDevices?.()) ?? { micId: null, renderId: null }
+  if (input.isRecordingActive() || getGeneration() !== genBeforeRead) return false
+  const selection = sanitizeCaptureDeviceSelection(input.rawSelection) ?? saved
+  let lastEmit = 0
+  await startProbe({
+    micId: selection.micId,
+    renderId: selection.renderId,
+    isRecordingActive: input.isRecordingActive,
+    onLevels: (levels) => {
+      if (input.isRecordingActive()) return
+      const now = Date.now()
+      if (now - lastEmit < 100) return
+      lastEmit = now
+      input.onLevels?.(levels)
+    }
+  })
+  return true
 }
 
 export function registerAppIpc(
@@ -51,21 +90,13 @@ export function registerAppIpc(
   ipcMain.handle(IPC.recordingStatus, () => controller.status())
   ipcMain.handle(IPC.recordingListDevices, () => listCaptureDevices())
   ipcMain.handle(IPC.recordingStartProbe, async (_event, input: unknown) => {
-    if (controller.isActive()) return
-    const saved = (await probePort.readSavedDevices?.()) ?? { micId: null, renderId: null }
-    const selection = sanitizeCaptureDeviceSelection(input) ?? saved
-    let lastEmit = 0
-    await startAudioProbe({
-      micId: selection.micId,
-      renderId: selection.renderId,
+    await startAudioProbeWithSavedDevices({
+      rawSelection: input,
       isRecordingActive: () => controller.isActive(),
-      onLevels: (levels) => {
-        if (controller.isActive()) return
-        const now = Date.now()
-        if (now - lastEmit < 100) return
-        lastEmit = now
-        probePort.onLevels?.(levels)
-      }
+      readSavedDevices: probePort.readSavedDevices,
+      onLevels: probePort.onLevels,
+      getGeneration: probePort.getGeneration,
+      startProbe: probePort.startProbe
     })
   })
   ipcMain.handle(IPC.recordingStopProbe, async () => {

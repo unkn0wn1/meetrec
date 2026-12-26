@@ -266,8 +266,9 @@ export const useSettingsStore = defineStore('settings', () => {
     await save(() => useMeetrec().settings.signOutProxy())
   }
 
-  async function completeOnboarding(): Promise<void> {
-    await save(() => useMeetrec().settings.completeOnboarding())
+  async function completeOnboarding(): Promise<boolean> {
+    const status = await save(() => useMeetrec().settings.completeOnboarding())
+    return status?.onboardingCompleted === true
   }
 
   async function setDestination(next: RecordingDestination): Promise<void> {

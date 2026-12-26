@@ -188,4 +188,28 @@ describe('OnboardingView and first-run router guard', () => {
     expect(router.currentRoute.value.name).toBe('settings')
     expect(router.currentRoute.value.query.section).toBe('providers')
   })
+
+  it('stays on the current step and renders an error if completeOnboarding persistence fails', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { completeOnboarding } = installMeetrec(makeStatus({ onboardingCompleted: false }))
+    completeOnboarding.mockRejectedValueOnce(new Error('Disk full while saving settings'))
+    resetFirstRunCheck()
+    await router.push('/onboarding')
+
+    const wrapper = mount(OnboardingView, {
+      global: { plugins: [pinia, router] }
+    })
+    await flushPromises()
+
+    const apiKeyBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('Use my own API key'))
+    await apiKeyBtn!.trigger('click')
+    await flushPromises()
+
+    expect(completeOnboarding).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.name).toBe('onboarding')
+    expect(wrapper.find('[role="alert"]').text()).toContain('Disk full while saving settings')
+  })
 })

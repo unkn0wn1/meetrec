@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ProxyDiscoveryInfo, ProxySettingsView } from '../../electron/shared/ipc-contract'
 import {
+  GENERIC_ORG_CONNECT_ERROR,
   displayOrgHost,
   formatOrgSignInError,
   isManagedOrg,
@@ -132,6 +133,15 @@ describe('error sanitization and jargon-free guardrail', () => {
       expect(formatted).not.toContain('Error invoking remote method')
       expect(formatted).not.toMatch(FORBIDDEN_WORDS)
       expect(formatted.length).toBeGreaterThan(10)
+    }
+
+    for (const unmatched of [
+      'Invalid organization proxy discovery document.',
+      'ECONNREFUSED 10.0.0.1:443',
+      'Organization proxy returned an invalid token response.',
+      'Unexpected token < in JSON at position 0'
+    ]) {
+      expect(formatOrgSignInError(new Error(unmatched))).toBe(GENERIC_ORG_CONNECT_ERROR)
     }
   })
 

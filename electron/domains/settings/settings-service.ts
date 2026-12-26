@@ -168,8 +168,14 @@ export class SettingsService {
   }
 
   async signOutProxy(): Promise<SettingsStatus> {
-    await this.proxy.signOut(await this.loadSettings())
+    const [settings, managed] = await Promise.all([this.loadSettings(), this.managedConfig()])
+    const fallback = await this.proxy.signOut({
+      settings,
+      managed,
+      saveSettings: (next) => this.saveSettings(next)
+    })
     this.clearCard('org-proxy')
+    if (fallback && !this.live.has(fallback)) await this.checkLive(fallback)
     return this.snapshot()
   }
 

@@ -5,6 +5,7 @@ import BrandMark from '@/components/BrandMark.vue'
 import OnboardingStepCalendar from '@/components/onboarding/OnboardingStepCalendar.vue'
 import OnboardingStepSignIn from '@/components/onboarding/OnboardingStepSignIn.vue'
 import OnboardingStepSound from '@/components/onboarding/OnboardingStepSound.vue'
+import { containsStaffJargon } from '@/lib/org-signin'
 import { useSettingsStore } from '@/stores/settings'
 
 const STEPS = [1, 2, 3] as const
@@ -13,18 +14,40 @@ type OnboardingStep = (typeof STEPS)[number]
 const router = useRouter()
 const settings = useSettingsStore()
 const step = ref<OnboardingStep>(1)
+const completionError = ref<string | null>(null)
 
 onMounted(() => {
   void settings.ensureLoaded()
 })
 
+function advanceTo(next: OnboardingStep): void {
+  completionError.value = null
+  step.value = next
+}
+
+function formatSaveFailure(message: string | null): string {
+  const trimmed = message?.trim() ?? ''
+  if (!trimmed || containsStaffJargon(trimmed)) {
+    return 'Could not save your setup progress. Please try again.'
+  }
+  return trimmed
+}
+
+async function persistOnboarding(): Promise<boolean> {
+  completionError.value = null
+  const persisted = await settings.completeOnboarding()
+  if (persisted && settings.onboardingCompleted) return true
+  completionError.value = formatSaveFailure(settings.error)
+  return false
+}
+
 async function onUseApiKey(): Promise<void> {
-  await settings.completeOnboarding()
+  if (!(await persistOnboarding())) return
   await router.replace({ name: 'settings', query: { section: 'providers' } })
 }
 
 async function onFinish(): Promise<void> {
-  await settings.completeOnboarding()
+  if (!(await persistOnboarding())) return
   await router.replace({ name: 'record' })
 }
 </script>
@@ -59,9 +82,13 @@ async function onFinish(): Promise<void> {
         </ol>
       </header>
 
-      <OnboardingStepSignIn v-if="step === 1" @next="step = 2" @use-api-key="onUseApiKey" />
-      <OnboardingStepSound v-else-if="step === 2" @next="step = 3" />
+      <OnboardingStepSignIn v-if="step === 1" @next="advanceTo(2)" @use-api-key="onUseApiKey" />
+      <OnboardingStepSound v-else-if="step === 2" @next="advanceTo(3)" />
       <OnboardingStepCalendar v-else @finish="onFinish" />
+
+      <p v-if="completionError" class="text-sm text-destructive" role="alert">
+        {{ completionError }}
+      </p>
     </section>
   </main>
 </template>

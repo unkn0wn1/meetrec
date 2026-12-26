@@ -19,6 +19,8 @@ const pickerOpen = ref(false)
 const micDetected = ref(false)
 const meetingDetected = ref(false)
 let mounted = false
+let unmounted = false
+let probeToken = 0
 
 const micPercent = computed(() => rmsToMeterPercent(session.micRms))
 const meetingPercent = computed(() => rmsToMeterPercent(session.sysRms))
@@ -42,14 +44,23 @@ watch(
 )
 
 async function startIdleProbe(selection?: CaptureDeviceSelection): Promise<void> {
-  if (!mounted || document.hidden) return
+  if (!mounted || unmounted || document.hidden) return
   if (session.phase !== 'idle' || !session.captureSupported) return
+  const token = ++probeToken
   await session.startProbe(
     selection ?? {
       micId: settings.captureMicId,
       renderId: settings.captureRenderId
     }
   )
+  if (unmounted || document.hidden || token !== probeToken) {
+    await session.stopProbe()
+  }
+}
+
+function stopIdleProbe(): void {
+  probeToken += 1
+  void session.stopProbe()
 }
 
 async function onSelectDevices(selection: CaptureDeviceSelection): Promise<void> {
@@ -68,7 +79,7 @@ function onPickerOpenChange(open: boolean): void {
 
 function onVisibilityChange(): void {
   if (document.hidden) {
-    if (session.phase === 'idle') void session.stopProbe()
+    if (session.phase === 'idle') stopIdleProbe()
     return
   }
   void startIdleProbe()
@@ -76,6 +87,7 @@ function onVisibilityChange(): void {
 
 onMounted(() => {
   mounted = true
+  unmounted = false
   document.addEventListener('visibilitychange', onVisibilityChange)
   void (async () => {
     await session.refresh()
@@ -86,6 +98,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false
+  unmounted = true
+  probeToken += 1
   document.removeEventListener('visibilitychange', onVisibilityChange)
   void session.stopProbe()
 })

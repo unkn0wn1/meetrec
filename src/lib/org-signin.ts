@@ -83,14 +83,22 @@ export function cleanIpcError(caught: unknown): string {
   return cleaned || 'Something went wrong.'
 }
 
+export const GENERIC_ORG_CONNECT_ERROR =
+  'Could not connect right now. Check the address and try again.'
+
+export function containsStaffJargon(text: string): boolean {
+  return FORBIDDEN_STAFF_JARGON_RE.test(text)
+}
+
 /**
  * Turns proxy discovery or sign-in errors into plain English suitable for charity staff,
- * stripping Electron IPC prefixes and ensuring no technical jargon leaks into the UI.
+ * stripping Electron IPC prefixes and mapping unmatched technical errors to a safe
+ * plain-English fallback with zero technical jargon.
  */
 export function formatOrgSignInError(caught: unknown): string {
   const raw = caught instanceof Error ? caught.message : typeof caught === 'string' ? caught : ''
   const cleaned = stripElectronIpcPrefix(raw)
-  if (!cleaned) return 'Something went wrong. Please try again.'
+  if (!cleaned) return GENERIC_ORG_CONNECT_ERROR
 
   if (/cancelled|canceled/i.test(cleaned)) {
     return 'Sign-in was cancelled.'
@@ -117,16 +125,10 @@ export function formatOrgSignInError(caught: unknown): string {
   ) {
     return 'Enter a valid address for your organisation, such as ai.yourcharity.org.'
   }
-  if (/could not reach|discovery|invalid json|http 404|http 5\d\d/i.test(cleaned)) {
-    return 'Could not connect to that address. Check the spelling or ask your IT team.'
-  }
   if (/session expired/i.test(cleaned)) {
     return 'Your sign-in expired. Please sign in again.'
   }
-  if (FORBIDDEN_STAFF_JARGON_RE.test(cleaned)) {
-    return 'Could not sign in with your organisation. Check your connection or ask your IT team.'
-  }
-  return cleaned
+  return GENERIC_ORG_CONNECT_ERROR
 }
 
 export function resolveOrgDisplayName(
