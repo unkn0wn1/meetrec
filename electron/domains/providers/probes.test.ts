@@ -154,6 +154,24 @@ describe('role probes', () => {
     expect(result.message).not.toContain('upstream secret')
   })
 
+  it('omits temperature and sends max_completion_tokens for OpenAI reasoning models', async () => {
+    const ok = fakeFetch(200, '{"choices":[]}', OPENAI_CHAT_URL)
+    const result = await probeAi({
+      family: 'openai',
+      model: 'o4-mini',
+      token: 'oa',
+      supported: true,
+      missingMessage: 'missing',
+      fetchImpl: ok.fetchImpl
+    })
+    expect(result).toEqual({ state: 'pass', message: 'AI check passed.' })
+    const sent = JSON.parse(String(ok.inits[0]?.body)) as Record<string, unknown>
+    expect(sent.model).toBe('o4-mini')
+    expect('temperature' in sent).toBe(false)
+    expect('max_tokens' in sent).toBe(false)
+    expect(sent.max_completion_tokens).toBe(1)
+  })
+
   it('reports an unsupported role without calling fetch', async () => {
     const fake = fakeFetch(200)
     const result = await probeVoice({

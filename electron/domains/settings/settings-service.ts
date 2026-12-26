@@ -289,7 +289,12 @@ export class SettingsService {
   }
 
   private async runLive(provider: ProviderId): Promise<void> {
-    const token = await this.tokenFor(provider)
+    let token: string | null
+    try {
+      token = await this.tokenFor(provider)
+    } catch {
+      return
+    }
     if (!token) {
       this.live.delete(provider)
       return
@@ -298,7 +303,11 @@ export class SettingsService {
       provider === 'openai'
         ? await validateOpenAiApiKey({ apiKey: token, fetchImpl: this.deps.fetchImpl })
         : await validateXaiApiKey({ apiKey: token, fetchImpl: this.deps.fetchImpl })
-    this.live.set(provider, { state: result.ok ? 'ok' : 'bad', message: result.message })
+    if (result.ok) {
+      this.live.set(provider, { state: 'ok', message: result.message })
+    } else if (!result.transient) {
+      this.live.set(provider, { state: 'bad', message: result.message })
+    }
   }
 
   private async tokenFor(provider: ProviderId): Promise<string | null> {
@@ -325,19 +334,13 @@ export class SettingsService {
   private async snapshot(): Promise<SettingsStatus> {
     await this.migrateIfNeeded()
     const settings = (await readAppSettings(this.deps.userDataDir())).settings
-    const bag = await this.deps.secrets.readBag()
-    const pending = this.session.current(this.now())
     return buildSettingsSnapshot({
       settings,
-      secrets: {
-        xaiApiKey: bag.xaiApiKey,
-        openaiApiKey: bag.openaiApiKey,
-        xaiOAuth: Boolean(bag.xaiOAuth)
-      },
+      secrets: await this.secretView(),
       env: this.env(),
       live: Object.fromEntries(this.live) as Partial<Record<ProviderId, LiveEntry>>,
       probes: Object.fromEntries(this.probes) as Partial<Record<ProviderId, ProbePair>>,
-      oauth: oauthView(pending)
+      oauth: oauthView(this.session.current(this.now()))
     })
   }
 

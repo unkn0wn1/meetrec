@@ -111,6 +111,7 @@ export class LibraryService {
     const document = await transcribeWithAuth({
       auth,
       audioPath: audio.path,
+      checkpointPath: layout.sttCheckpointPath,
       onStage: report
     })
     report('saving')

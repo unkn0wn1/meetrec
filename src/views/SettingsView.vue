@@ -7,7 +7,7 @@ import { useSettingsStore } from '@/stores/settings'
 const settings = useSettingsStore()
 
 onMounted(() => {
-  void settings.refreshAndValidate()
+  void settings.refresh()
 })
 </script>
 

@@ -1,9 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { LIBRARY_MP3_BITRATE } from '../recording/encode-mp3'
-import { STT_UPLOAD_MAX_BYTES } from './stt-chunk'
 import {
   STT_BITRATE,
   STT_EXT,
@@ -16,7 +14,7 @@ import { openAiErrorMessage } from './openai-stt'
 import { sttErrorMessage } from './xai-stt'
 
 describe('sttPrepareArgs', () => {
-  it('downmixes to mono 16 kHz MP3 for upload', () => {
+  it('downmixes to mono 16 kHz 48 kbps MP3 for upload', () => {
     expect(sttPrepareArgs('/rec/audio.wav', '/tmp/audio.mp3')).toEqual([
       '-hide_banner',
       '-y',
@@ -32,56 +30,64 @@ describe('sttPrepareArgs', () => {
       STT_BITRATE,
       '/tmp/audio.mp3'
     ])
+    expect(STT_SAMPLE_RATE).toBe(16_000)
+    expect(STT_BITRATE).toBe('48k')
     expect(STT_MIME).toBe('audio/mpeg')
     expect(STT_EXT).toBe('mp3')
   })
 })
 
-describe('prepareSttUpload library mp3', () => {
+describe('prepareSttUpload uniform 16 kHz mono 48 kbps re-encode', () => {
   const dirs: string[] = []
 
   afterEach(() => {
-    for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
-    dirs.length = 0
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   })
 
-  it('does not re-encode a library mp3 or delete it', async () => {
+  it('re-encodes library mp3 to 16 kHz mono 48 kbps in a temp dir without mutating the source', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'meetrec-stt-lib-'))
     dirs.push(dir)
     const audioPath = join(dir, 'audio.mp3')
-    writeFileSync(audioPath, 'id3')
-    const runFfmpeg = vi.fn(async () => {})
-    const prepared = await prepareSttUpload(audioPath, {
-      runFfmpeg,
-      stat: async () => ({ size: 100, isFile: () => true })
+    writeFileSync(audioPath, 'library-96k-stereo')
+    const runFfmpeg = vi.fn(async (_ffmpeg: string, args: string[]) => {
+      writeFileSync(args[args.length - 1]!, 'encoded-48k-mono')
     })
-    expect(runFfmpeg).not.toHaveBeenCalled()
-    expect(prepared.path).toBe(audioPath)
+
+    const prepared = await prepareSttUpload(audioPath, {
+      resolveFfmpeg: async () => 'ffmpeg',
+      runFfmpeg
+    })
+
+    expect(runFfmpeg).toHaveBeenCalledTimes(1)
+    expect(runFfmpeg.mock.calls[0]?.[1]).toEqual(sttPrepareArgs(audioPath, prepared.path))
+    expect(prepared.path).not.toBe(audioPath)
     expect(prepared.mimeType).toBe(STT_MIME)
     expect(prepared.fileName).toBe('audio.mp3')
-    expect(prepared.bitrate).toBe(LIBRARY_MP3_BITRATE)
+    expect(prepared.bitrate).toBe('48k')
+    expect(readFileSync(prepared.path, 'utf8')).toBe('encoded-48k-mono')
+
     await prepared.cleanup()
-    expect(readFileSync(audioPath, 'utf8')).toBe('id3')
+    expect(readFileSync(audioPath, 'utf8')).toBe('library-96k-stereo')
+    expect(existsSync(prepared.path)).toBe(false)
   })
 
-  it('copies a library mp3 over 24 MB into a temp dir for splitting', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'meetrec-stt-lib-'))
+  it('re-encodes legacy wav to 16 kHz mono 48 kbps mp3 and cleans up temp dir on failure', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'meetrec-stt-wav-'))
     dirs.push(dir)
-    const audioPath = join(dir, 'audio.mp3')
-    writeFileSync(audioPath, 'id3')
-    const runFfmpeg = vi.fn(async () => {})
-    const prepared = await prepareSttUpload(audioPath, {
-      runFfmpeg,
-      stat: async () => ({ size: STT_UPLOAD_MAX_BYTES + 1, isFile: () => true })
-    })
-    expect(runFfmpeg).not.toHaveBeenCalled()
-    expect(prepared.path).not.toBe(audioPath)
-    expect(prepared.bitrate).toBe(LIBRARY_MP3_BITRATE)
-    expect(prepared.fileName).toBe('audio.mp3')
-    expect(readFileSync(prepared.path, 'utf8')).toBe('id3')
-    await prepared.cleanup()
-    expect(readFileSync(audioPath, 'utf8')).toBe('id3')
-    expect(() => readFileSync(prepared.path)).toThrow()
+    const audioPath = join(dir, 'audio.wav')
+    writeFileSync(audioPath, 'wav')
+    let createdOut = ''
+    await expect(
+      prepareSttUpload(audioPath, {
+        resolveFfmpeg: async () => 'ffmpeg',
+        runFfmpeg: async (_ffmpeg, args) => {
+          createdOut = args[args.length - 1] ?? ''
+          throw new Error('encode boom')
+        }
+      })
+    ).rejects.toThrow('encode boom')
+    expect(createdOut).not.toBe('')
+    expect(existsSync(createdOut)).toBe(false)
   })
 })
 

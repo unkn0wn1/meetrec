@@ -16,7 +16,7 @@ const router = useRouter()
 onMounted(() => {
   void library.refresh()
   void library.loadRecoveryNotice()
-  void settings.refreshAndValidate()
+  void settings.refresh()
 })
 
 function open(id: string): void {

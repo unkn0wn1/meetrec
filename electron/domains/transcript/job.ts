@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises'
+import { rename, rm, writeFile } from 'node:fs/promises'
+import { removeSttCheckpoint } from '../providers/stt-checkpoint'
 import { recordingLayout } from '../recording/layout'
 import { mergeSpeakerLabels, type RecordingMeta } from '../recording/meta'
 import { writeMeta } from '../recording/store'
@@ -11,13 +12,21 @@ export async function saveTranscript(input: {
   document: TranscriptDocument
 }): Promise<RecordingMeta> {
   const layout = recordingLayout(input.recordingsDir, input.meta.id)
-  await writeFile(layout.transcriptPath, `${JSON.stringify(input.document, null, 2)}\n`, 'utf8')
+  const tmpPath = `${layout.transcriptPath}.${process.pid}.${Date.now()}.tmp`
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(input.document, null, 2)}\n`, 'utf8')
+    await rename(tmpPath, layout.transcriptPath)
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined)
+    throw error
+  }
   const next: RecordingMeta = {
     ...input.meta,
     speakers: mergeSpeakerLabels(input.meta.speakers, speakersFromDocument(input.document)),
     durationMs: durationFromDocument(input.document) ?? input.meta.durationMs
   }
   await writeMeta(input.recordingsDir, next)
+  await removeSttCheckpoint(layout.sttCheckpointPath)
   return next
 }
 

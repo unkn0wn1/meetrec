@@ -7,7 +7,21 @@ import {
   type TranscriptDocument,
   type TranscriptSegment
 } from '../transcript/parse'
+import { STT_TIMEOUT_MS, fetchWithRetry } from './http-retry'
 import { OPENAI_STT_MODEL, OPENAI_STT_URL } from './models'
+
+export type OpenAiSttResponseFormat = 'diarized_json' | 'verbose_json' | 'json'
+
+export function isOpenAiDiarizeModel(model: string): boolean {
+  return model.toLowerCase().includes('diarize')
+}
+
+export function openAiSttResponseFormat(model: string): OpenAiSttResponseFormat {
+  const lower = model.toLowerCase()
+  if (lower.includes('diarize')) return 'diarized_json'
+  if (lower.startsWith('whisper')) return 'verbose_json'
+  return 'json'
+}
 
 export async function transcribeWavOpenAi(input: {
   apiKey: string
@@ -34,18 +48,26 @@ export async function postOpenAiTranscription(input: {
   const bytes = await readFile(input.audioPath)
   const mimeType = input.mimeType ?? 'audio/wav'
   const fileName = input.fileName ?? basename(input.audioPath)
-  const form = new FormData()
-  form.append('model', input.model)
-  form.append('response_format', 'diarized_json')
-  form.append('chunking_strategy', 'auto')
-  form.append('file', new Blob([bytes], { type: mimeType }), fileName)
+  const responseFormat = openAiSttResponseFormat(input.model)
+  const diarize = isOpenAiDiarizeModel(input.model)
+
+  const buildInit = (): RequestInit => {
+    const form = new FormData()
+    form.append('model', input.model)
+    form.append('response_format', responseFormat)
+    if (diarize) form.append('chunking_strategy', 'auto')
+    form.append('file', new Blob([bytes], { type: mimeType }), fileName)
+    return {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${input.apiKey}` },
+      body: form
+    }
+  }
 
   input.onWaiting?.()
-  const fetchImpl = input.fetchImpl ?? fetch
-  const response = await fetchImpl(OPENAI_STT_URL, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${input.apiKey}` },
-    body: form
+  const response = await fetchWithRetry(OPENAI_STT_URL, buildInit, {
+    fetchImpl: input.fetchImpl,
+    timeoutMs: STT_TIMEOUT_MS
   })
   const raw = await response.text()
   if (!response.ok) {

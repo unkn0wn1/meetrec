@@ -10,7 +10,7 @@ const updater = useUpdaterStore()
 useRecordingSessionStore()
 
 function onFocus(): void {
-  void settings.refreshAndValidate()
+  void settings.refresh()
 }
 
 onMounted(() => {

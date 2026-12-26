@@ -1,4 +1,5 @@
 import type { ProviderRole } from '../../shared/ipc-contract'
+import { PROBE_TIMEOUT_MS, fetchWithRetry } from './http-retry'
 import { OPENAI_MODELS_URL, XAI_MODELS_URL } from './models'
 import { defaultModel, type ProviderFamily } from './registry'
 
@@ -26,13 +27,16 @@ export async function listProviderModels(input: {
 }): Promise<ListedModels | null> {
   const token = input.token.trim()
   if (!token) return null
-  const fetchImpl = input.fetchImpl ?? fetch
   const url = input.family === 'openai' ? OPENAI_MODELS_URL : XAI_MODELS_URL
   try {
-    const response = await fetchImpl(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` }
-    })
+    const response = await fetchWithRetry(
+      url,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` }
+      },
+      { fetchImpl: input.fetchImpl, timeoutMs: PROBE_TIMEOUT_MS }
+    )
     if (!response.ok) {
       await response.text().catch(() => undefined)
       return null
