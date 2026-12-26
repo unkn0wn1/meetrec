@@ -39,4 +39,9 @@ describe('recording session status', () => {
     expect(status.captureSupported).toBe(false)
     expect(status.unsupportedReason).toMatch(/macOS capture is not available/)
   })
+
+  it('preserves stopping and finalizing phases while no active session is attached', () => {
+    expect(statusFromSession(null, { phase: 'stopping' }).phase).toBe('stopping')
+    expect(statusFromSession(null, { phase: 'finalizing' }).phase).toBe('finalizing')
+  })
 })

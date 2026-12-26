@@ -9,12 +9,20 @@ import type { CaptureExitEvent } from './types'
 function fakeChildProcess(): ChildProcess & { stderr: PassThrough } {
   const proc = new EventEmitter() as ChildProcess & { stderr: PassThrough }
   proc.stderr = new PassThrough()
-  proc.stdin = new PassThrough()
+  const stdin = new PassThrough()
+  proc.stdin = stdin
   ;(proc as { exitCode: number | null }).exitCode = null
   ;(proc as { signalCode: NodeJS.Signals | null }).signalCode = null
-  proc.kill = vi.fn(() => {
+  const exitCleanly = (): void => {
+    if (proc.exitCode !== null) return
     ;(proc as { exitCode: number | null }).exitCode = 0
     proc.emit('exit', 0, null)
+  }
+  stdin.on('data', (chunk: Buffer) => {
+    if (chunk.toString('utf8').includes('q')) exitCleanly()
+  })
+  proc.kill = vi.fn(() => {
+    exitCleanly()
     return true
   })
   return proc

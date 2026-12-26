@@ -27,10 +27,10 @@ export function statusFromSession(
 ): RecordingStatus {
   const error = options?.error ?? null
   if (!session) {
-    if (options?.phase === 'stopping') {
+    if (options?.phase === 'stopping' || options?.phase === 'finalizing') {
       return {
         ...idleStatus(error),
-        phase: 'stopping'
+        phase: options.phase
       }
     }
     return idleStatus(error)

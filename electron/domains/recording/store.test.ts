@@ -13,6 +13,7 @@ import {
   writeMeta
 } from './store'
 import { emptyMeta } from './meta'
+import { removeSessionJournal, writeSessionJournal } from './session-journal'
 
 describe('flat wav migration', () => {
   const dirs: string[] = []
@@ -127,7 +128,7 @@ describe('flat wav migration', () => {
       encode: trackingEncode,
       excludeRecordingId: activeId
     })
-    expect(listed.map((item) => item.meta.id)).toEqual([activeId, finishedId])
+    expect(listed.map((item) => item.meta.id)).toEqual([finishedId])
     expect(readFileSync(activeLayout.captureAudioPath)).toEqual(wav)
     expect(() => readFileSync(activeLayout.audioPath)).toThrow()
     expect(encodedIds).toHaveLength(1)
@@ -164,6 +165,87 @@ describe('flat wav migration', () => {
 
     await migrateLibraryFolder(root, id, { getActiveRecordingId: () => id })
     expect(readFileSync(layout.captureAudioPath).length).toBeGreaterThan(44)
+  })
+
+  it('skips any folder containing an active session.json journal in migrateLibraryWavs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-journal-mig-'))
+    dirs.push(root)
+    const journaledId = '2026-09-25T15-00-00-000Z-journ1'
+    const normalId = '2026-09-25T14-00-00-000Z-norm01'
+    const journaledLayout = recordingLayout(root, journaledId)
+    const normalLayout = recordingLayout(root, normalId)
+    const wav = wavBytes(16000, 1, 16, 1600)
+
+    await writeMeta(root, emptyMeta({ id: journaledId, startedAt: '2026-09-25T15:00:00.000Z' }))
+    writeFileSync(journaledLayout.captureAudioPath, wav)
+    await writeSessionJournal(journaledLayout.dir, {
+      recordingId: journaledId,
+      startedAt: '2026-09-25T15:00:00.000Z',
+      lastSeenAt: '2026-09-25T15:00:05.000Z',
+      segmentDir: journaledLayout.segmentsDir,
+      format: 'mp3-segments',
+      pid: process.pid,
+      status: 'recording'
+    })
+
+    await writeMeta(root, emptyMeta({ id: normalId, startedAt: '2026-09-25T14:00:00.000Z' }))
+    writeFileSync(normalLayout.captureAudioPath, wav)
+
+    const encoded: string[] = []
+    await migrateLibraryWavs(root, {
+      encode: async (wavPath, mp3Path) => {
+        encoded.push(wavPath)
+        await swapInMp3(wavPath, mp3Path)
+      }
+    })
+
+    expect(encoded).toEqual([normalLayout.captureAudioPath])
+    expect(readFileSync(journaledLayout.captureAudioPath)).toEqual(wav)
+    expect(() => readFileSync(journaledLayout.audioPath)).toThrow()
+    expect(readFileSync(normalLayout.audioPath, 'utf8')).toBe('mp3')
+  })
+
+  it('hides an active unfinalized segmented recording from scanRecordings until finalized', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-hide-active-'))
+    dirs.push(root)
+    const activeId = '2026-09-25T16-00-00-000Z-live01'
+    const finishedId = '2026-09-25T15-00-00-000Z-done01'
+    const activeLayout = recordingLayout(root, activeId)
+    const finishedLayout = recordingLayout(root, finishedId)
+
+    await writeMeta(root, emptyMeta({ id: activeId, startedAt: '2026-09-25T16:00:00.000Z' }))
+    await writeSessionJournal(activeLayout.dir, {
+      recordingId: activeId,
+      startedAt: '2026-09-25T16:00:00.000Z',
+      lastSeenAt: '2026-09-25T16:00:05.000Z',
+      segmentDir: activeLayout.segmentsDir,
+      format: 'mp3-segments',
+      pid: process.pid,
+      status: 'recording'
+    })
+
+    await writeMeta(root, emptyMeta({ id: finishedId, startedAt: '2026-09-25T15:00:00.000Z' }))
+    writeFileSync(finishedLayout.audioPath, 'finished-mp3')
+
+    // Hidden even without getActiveRecordingId because session.json exists with no audio.mp3/audio.wav.
+    const duringNoOpt = await scanRecordings(root, { migrate: false })
+    expect(duringNoOpt.map((item) => item.meta.id)).toEqual([finishedId])
+
+    // Hidden when active id is also passed.
+    const duringActive = await scanRecordings(root, {
+      migrate: false,
+      getActiveRecordingId: () => activeId
+    })
+    expect(duringActive.map((item) => item.meta.id)).toEqual([finishedId])
+
+    // Appears cleanly once finalized (audio.mp3 written, session.json removed, no longer active).
+    writeFileSync(activeLayout.audioPath, 'finalized-mp3')
+    await removeSessionJournal(activeLayout.dir)
+    const afterFinalize = await scanRecordings(root, {
+      migrate: false,
+      getActiveRecordingId: () => null
+    })
+    expect(afterFinalize.map((item) => item.meta.id)).toEqual([activeId, finishedId])
   })
 })
 

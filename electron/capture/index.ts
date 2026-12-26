@@ -14,7 +14,9 @@ export type {
   AudioCapture,
   CaptureExitEvent,
   CaptureMode,
+  CaptureSilenceEvent,
   CaptureStartOptions,
+  CaptureStartResult,
   CaptureStopResult
 } from './types'
 export { assertCaptureSupported, captureSupport, type CaptureSupport } from './support'

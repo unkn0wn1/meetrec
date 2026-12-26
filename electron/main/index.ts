@@ -4,6 +4,7 @@ import type { CalendarService } from '../domains/calendar/service'
 import { removeUploadedCopies } from '../domains/cloud/remove'
 import { LibraryService } from '../domains/recording/library'
 import { createLibraryMigrationJob } from '../domains/recording/migration-job'
+import { recoverInterruptedRecordings } from '../domains/recording/recovery'
 import { runAfterSavedHook } from '../domains/recording/stop-coordinator'
 import { SecretStore } from '../domains/settings/secret-store'
 import { SettingsService } from '../domains/settings/settings-service'
@@ -18,7 +19,7 @@ import {
 import { attachCalendar } from './calendar-runtime'
 import { showCalendarNotice } from './calendar-prompt'
 import { uploadIfEnabled } from './cloud-ipc'
-import { IPC } from '../shared/ipc-contract'
+import { IPC, type RecordingRecoveryNotice } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
 import { registerLibraryProtocol } from './library-protocol'
 import { createOsLifecycleCoordinator, type OsLifecycleCoordinator } from './os-lifecycle'
@@ -130,7 +131,15 @@ app.whenReady().then(() => {
     }
   })
   stopMigration = () => migration.stop()
-  migration.schedule()
+
+  let recoveryNotice: RecordingRecoveryNotice | null = null
+  const broadcastRecovery = (notice: RecordingRecoveryNotice | null): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.recordingRecovered, notice)
+      }
+    }
+  }
 
   let calendarService: CalendarService | null = null
   const library = new LibraryService(
@@ -146,7 +155,13 @@ app.whenReady().then(() => {
     },
     () => controller.recordingId()
   )
-  registerAppIpc(controller, library, settings, hooks)
+  registerAppIpc(controller, library, settings, hooks, {
+    get: () => recoveryNotice,
+    dismiss: () => {
+      recoveryNotice = null
+      broadcastRecovery(null)
+    }
+  })
   const updater = new UpdateService({
     packaged: app.isPackaged,
     portable: isWindowsPortable(),
@@ -190,6 +205,31 @@ app.whenReady().then(() => {
   })
 
   mainWindow = createWindow()
+  void recoverInterruptedRecordings(recordingsDir(), {
+    getActiveRecordingId: () => controller.recordingId()
+  })
+    .then((summary) => {
+      for (const failure of summary.failed) {
+        console.warn(`Failed to recover recording ${failure.id}: ${failure.error}`)
+      }
+      if (summary.recovered.length > 0) {
+        recoveryNotice = {
+          count: summary.recovered.length,
+          recordings: summary.recovered.map(({ id, title, durationMs }) => ({
+            id,
+            title,
+            durationMs
+          }))
+        }
+        broadcastRecovery(recoveryNotice)
+      }
+    })
+    .catch((error) => {
+      console.warn(error instanceof Error ? error.message : 'Startup crash recovery failed.')
+    })
+    .finally(() => {
+      migration.schedule()
+    })
   cancelUpdateCheck = scheduleLaunchUpdateCheck(mainWindow, () => updater.check())
   const calendar = attachCalendar({
     mainWindow,

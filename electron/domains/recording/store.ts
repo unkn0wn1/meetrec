@@ -10,6 +10,7 @@ import {
   startedAtFromRecordingId
 } from './layout'
 import { emptyMeta, parseMeta, type RecordingMeta } from './meta'
+import { hasSessionJournal } from './session-journal'
 
 export interface RecordingFlags {
   hasTranscript: boolean
@@ -60,6 +61,7 @@ export async function scanRecordings(
   const stored: StoredRecording[] = []
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
+    if (await isHiddenFromScan(recordingsDir, entry.name, options)) continue
     const loaded = await loadFolder(recordingsDir, entry.name)
     if (loaded) stored.push(loaded)
   }
@@ -178,14 +180,15 @@ export async function migrateLibraryFolder(
 ): Promise<void> {
   const options = normalizeEncodeOptions(encodeOrOptions)
   if (isExcludedRecording(id, options)) return
+  const layout = recordingLayout(recordingsDir, id)
+  if (await hasSessionJournal(layout.dir)) return
   const meta = await readMeta(recordingsDir, id)
   if (!meta) return
-  const layout = recordingLayout(recordingsDir, id)
   const partial = join(layout.dir, LIBRARY_MP3_PARTIAL)
   const mp3Size = await byteSize(layout.audioPath)
   const wavSize = await byteSize(layout.captureAudioPath)
   if (mp3Size !== null && mp3Size > 0) {
-    if (isExcludedRecording(id, options)) return
+    if (isExcludedRecording(id, options) || (await hasSessionJournal(layout.dir))) return
     await rm(layout.captureAudioPath, { force: true }).catch(() => undefined)
     await rm(partial, { force: true }).catch(() => undefined)
     await rememberMp3(recordingsDir, meta)
@@ -193,7 +196,7 @@ export async function migrateLibraryFolder(
   }
   if (mp3Size === 0) await rm(layout.audioPath, { force: true }).catch(() => undefined)
   if (wavSize !== null && wavSize > 0) {
-    if (isExcludedRecording(id, options)) return
+    if (isExcludedRecording(id, options) || (await hasSessionJournal(layout.dir))) return
     try {
       if (options.encode) {
         await options.encode(layout.captureAudioPath, layout.audioPath)
@@ -226,6 +229,21 @@ function isExcludedRecording(id: string, options?: LibraryEncodeOptions): boolea
   if (options.excludeRecordingId && options.excludeRecordingId === id) return true
   const active = options.getActiveRecordingId?.()
   return Boolean(active && active === id)
+}
+
+async function isHiddenFromScan(
+  recordingsDir: string,
+  id: string,
+  options?: LibraryEncodeOptions
+): Promise<boolean> {
+  if (isExcludedRecording(id, options)) return true
+  const layout = recordingLayout(recordingsDir, id)
+  if (!(await hasSessionJournal(layout.dir))) return false
+  const [mp3Size, wavSize] = await Promise.all([
+    byteSize(layout.audioPath),
+    byteSize(layout.captureAudioPath)
+  ])
+  return !(mp3Size !== null && mp3Size > 0) && !(wavSize !== null && wavSize > 0)
 }
 
 async function rememberMp3(recordingsDir: string, meta: RecordingMeta): Promise<void> {

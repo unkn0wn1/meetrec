@@ -1,11 +1,25 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
-import type { AudioCapture, CaptureMode, CaptureStartOptions, CaptureStopResult } from './types'
+import { mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import type {
+  AudioCapture,
+  CaptureMode,
+  CaptureStartOptions,
+  CaptureStartResult,
+  CaptureStopResult
+} from './types'
 import { durationMs } from './duration'
 import { resolveFfmpegBinary } from './ffmpeg-binary'
 import { parseDshowAudioDevices, selectDshowInputs } from './dshow-devices'
 import { attachExitMonitor, waitForStart } from './process-watch'
+import {
+  captureBannerArgs,
+  createStderrMonitor,
+  DEFAULT_SEGMENT_TIME_SEC,
+  hasNonEmptyCaptureOutput,
+  segmentOutputArgs,
+  SILENCE_DETECT_FILTER
+} from './silence-detect'
 import {
   ffmpegListsDemuxer,
   parseWasapiDevices,
@@ -63,9 +77,7 @@ export class WindowsCapture implements AudioCapture {
     this.startGraceMs = deps?.startGraceMs ?? 400
   }
 
-  async start(
-    opts: CaptureStartOptions
-  ): Promise<{ captureMode: CaptureMode; note: string | null }> {
+  async start(opts: CaptureStartOptions): Promise<CaptureStartResult> {
     if (this.running) {
       throw new Error('A recording is already in progress.')
     }
@@ -73,18 +85,21 @@ export class WindowsCapture implements AudioCapture {
 
     const plan = await this.detectPlan(ffmpeg)
     const sampleRate = opts.sampleRate ?? SAMPLE_RATE
-    const args = ffmpegArgs(plan, opts.outPath, sampleRate)
+    const segmentTimeSec = opts.segmentTimeSec ?? DEFAULT_SEGMENT_TIME_SEC
+    if (opts.outPath.includes('%')) {
+      await mkdir(dirname(opts.outPath), { recursive: true })
+    }
+    const args = ffmpegArgs(plan, opts.outPath, sampleRate, segmentTimeSec)
     const child = this.spawnProcess(ffmpeg, args, {
       stdio: ['pipe', 'ignore', 'pipe'],
       windowsHide: true
     })
 
-    const stderrChunks: Buffer[] = []
+    const stderr = createStderrMonitor(opts.onSilenceEvent)
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderrChunks.push(chunk)
-      if (stderrChunks.length > 40) stderrChunks.shift()
+      stderr.push(chunk)
     })
-    const readStderr = (): string => Buffer.concat(stderrChunks).toString('utf8')
+    const readStderr = (): string => stderr.readTail()
 
     const failedEarly = await waitForStart(child, this.startGraceMs)
     if (failedEarly) {
@@ -105,7 +120,7 @@ export class WindowsCapture implements AudioCapture {
       opts.onUnexpectedExit?.(event)
     })
     this.running = running
-    return { captureMode: plan.mode, note: plan.note }
+    return { captureMode: plan.mode, note: plan.note, pid: child.pid ?? null }
   }
 
   async stop(): Promise<CaptureStopResult> {
@@ -118,9 +133,8 @@ export class WindowsCapture implements AudioCapture {
 
     await quitFfmpeg(running.child)
     const stoppedAtMs = Date.now()
-    const bytes = await fileSize(running.outPath)
-    if (bytes < 44) {
-      throw new Error(`Recording file is empty: ${running.outPath}`)
+    if (!(await hasNonEmptyCaptureOutput(running.outPath))) {
+      throw new Error(`Recording output is empty: ${running.outPath}`)
     }
 
     return {
@@ -210,28 +224,31 @@ export function planWasapiCapture(
   }
 }
 
-export function ffmpegArgs(plan: CapturePlan, outPath: string, sampleRate: number): string[] {
+export function ffmpegArgs(
+  plan: CapturePlan,
+  outPath: string,
+  sampleRate: number,
+  segmentTimeSec = DEFAULT_SEGMENT_TIME_SEC
+): string[] {
   const rate = String(sampleRate)
   const mic = inputArgs(plan.backend, plan.mic, 1, rate, null)
   if (plan.mode === 'mix' && plan.system) {
     return [
-      ...banner(),
+      ...captureBannerArgs(),
       ...mic,
       ...inputArgs(plan.backend, plan.system, 2, rate, plan.loopbackForm),
       '-filter_complex',
       mixFilter(rate),
-      ...pcm(outPath)
+      ...segmentOutputArgs(outPath, 2, sampleRate, segmentTimeSec)
     ]
   }
-  return [...banner(), ...mic, ...pcm(outPath)]
-}
-
-function banner(): string[] {
-  return ['-hide_banner', '-loglevel', 'error']
-}
-
-function pcm(outPath: string): string[] {
-  return ['-c:a', 'pcm_s16le', outPath]
+  return [
+    ...captureBannerArgs(),
+    ...mic,
+    '-af',
+    SILENCE_DETECT_FILTER,
+    ...segmentOutputArgs(outPath, 1, sampleRate, segmentTimeSec)
+  ]
 }
 
 function inputArgs(
@@ -281,11 +298,11 @@ function mixFilter(rate: string): string {
     `[0:a]aformat=sample_fmts=s16:sample_rates=${rate}:channel_layouts=mono[mic];` +
     `[1:a]aformat=sample_fmts=s16:sample_rates=${rate}:channel_layouts=stereo[sys];` +
     '[mic][sys]amix=inputs=2:duration=longest:dropout_transition=0,' +
-    'aformat=sample_fmts=s16:channel_layouts=stereo'
+    `aformat=sample_fmts=s16:channel_layouts=stereo,${SILENCE_DETECT_FILTER}`
   )
 }
 
-/** stdin `q` so ffmpeg flushes the WAV header. kill() on Windows is TerminateProcess. */
+/** stdin `q\n` so ffmpeg flushes the active MP3 segment cleanly. kill() on Windows is TerminateProcess. */
 function quitFfmpeg(child: ChildProcess): Promise<void> {
   return new Promise((resolve, reject) => {
     if (child.exitCode !== null || child.signalCode !== null) {
@@ -304,22 +321,16 @@ function quitFfmpeg(child: ChildProcess): Promise<void> {
       reject(error)
     })
     const stdin = child.stdin
-    if (!stdin || stdin.destroyed) {
+    if (!stdin || stdin.destroyed || !stdin.writable) {
       child.kill()
       return
     }
     stdin.once('error', () => {
       if (child.exitCode === null && child.signalCode === null) child.kill()
     })
-    stdin.write('q')
+    stdin.write('q\n')
     stdin.end()
   })
-}
-
-async function fileSize(path: string): Promise<number> {
-  await access(path, constants.R_OK)
-  const info = await stat(path)
-  return info.size
 }
 
 function defaultRunText(cmd: string, args: string[]): Promise<string> {

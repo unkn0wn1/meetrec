@@ -1,4 +1,5 @@
 import { open, stat, type FileHandle } from 'node:fs/promises'
+import type { CaptureSilenceEvent } from '../../capture/types'
 
 /**
  * Int16 RMS below this counts as near-silence.
@@ -208,5 +209,101 @@ function defaultSchedule(fn: () => void, ms: number): () => void {
   const timer = setInterval(fn, ms)
   return () => {
     clearInterval(timer)
+  }
+}
+
+export interface SilenceEventWatch extends SilenceWatch {
+  onEvent(event: CaptureSilenceEvent): void
+  isSilent(): boolean
+}
+
+/**
+ * Pure delay calculation for event-driven `silencedetect` auto-stop.
+ * Accounts for the opening grace period so silence beginning during grace
+ * still trips accurately after `thresholdSeconds` post-grace.
+ */
+export function computeSilenceTimerDelayMs(input: {
+  startedAtMs: number
+  nowMs: number
+  eventAtSec: number
+  thresholdSeconds: number
+}): number {
+  const graceMs = silenceGraceMs(input.thresholdSeconds)
+  const thresholdMs = Math.max(0, input.thresholdSeconds * 1000)
+  const streamStartMs = input.startedAtMs + Math.round(Math.max(0, input.eventAtSec) * 1000)
+  const clampedStartMs = Math.min(input.nowMs, Math.max(input.startedAtMs, streamStartMs))
+  const effectiveStartMs = Math.max(input.startedAtMs + graceMs, clampedStartMs)
+  const tripAtMs = effectiveStartMs + thresholdMs
+  return Math.max(0, tripAtMs - input.nowMs)
+}
+
+/**
+ * Live silence auto-stop driven directly by FFmpeg `silencedetect` stderr events.
+ * Zero disk polling: schedules a single one-shot timer on `silence-start` and
+ * cancels it on `silence-end` or `clear()`.
+ */
+export function createEventSilenceWatch(input: {
+  startedAtMs: number
+  thresholdSeconds: number
+  onTrip: () => void
+  now?: () => number
+  scheduleOnce?: (fn: () => void, ms: number) => () => void
+}): SilenceEventWatch {
+  const now = input.now ?? ((): number => Date.now())
+  const scheduleOnce = input.scheduleOnce ?? defaultTimeout
+  let cleared = false
+  let silent = false
+  let cancelTimer: (() => void) | null = null
+
+  const clearTimer = (): void => {
+    const cancel = cancelTimer
+    cancelTimer = null
+    cancel?.()
+  }
+
+  const watch: SilenceEventWatch = {
+    onEvent(event: CaptureSilenceEvent): void {
+      if (cleared) return
+      if (event.type === 'silence-end') {
+        silent = false
+        clearTimer()
+        return
+      }
+      if (silent) return
+      silent = true
+      const delayMs = computeSilenceTimerDelayMs({
+        startedAtMs: input.startedAtMs,
+        nowMs: now(),
+        eventAtSec: event.atSec,
+        thresholdSeconds: input.thresholdSeconds
+      })
+      clearTimer()
+      cancelTimer = scheduleOnce(() => {
+        cancelTimer = null
+        if (cleared || !silent) return
+        watch.clear()
+        input.onTrip()
+      }, delayMs)
+    },
+    isSilent(): boolean {
+      return silent
+    },
+    clear(): void {
+      cleared = true
+      silent = false
+      clearTimer()
+    }
+  }
+
+  return watch
+}
+
+function defaultTimeout(fn: () => void, ms: number): () => void {
+  const timer = setTimeout(fn, ms)
+  if (typeof timer === 'object' && 'unref' in timer) {
+    timer.unref()
+  }
+  return () => {
+    clearTimeout(timer)
   }
 }

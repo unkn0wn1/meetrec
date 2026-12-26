@@ -9,6 +9,11 @@ describe('recording layout', () => {
     expect(layout.captureAudioPath).toBe(
       '/data/recordings/2026-09-22T12-00-00-000Z-abc123/audio.wav'
     )
+    expect(layout.segmentsDir).toBe('/data/recordings/2026-09-22T12-00-00-000Z-abc123/segments')
+    expect(layout.segmentPatternPath).toBe(
+      '/data/recordings/2026-09-22T12-00-00-000Z-abc123/segments/seg-%05d.mp3'
+    )
+    expect(layout.sessionPath).toBe('/data/recordings/2026-09-22T12-00-00-000Z-abc123/session.json')
     expect(layout.metaPath.endsWith('/meta.json')).toBe(true)
     expect(layout.transcriptPath.endsWith('/transcript.json')).toBe(true)
     expect(layout.summaryPath.endsWith('/summary.md')).toBe(true)

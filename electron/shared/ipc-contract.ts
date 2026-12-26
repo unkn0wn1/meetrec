@@ -41,6 +41,9 @@ export const IPC = {
   settingsSetAutoRecord: 'settings:setAutoRecord',
   settingsSetSilenceAutoStop: 'settings:setSilenceAutoStop',
   recordingChanged: 'recording:changed',
+  recordingRecovered: 'recording:recovered',
+  recordingGetRecovered: 'recording:getRecovered',
+  recordingDismissRecovered: 'recording:dismissRecovered',
   calendarStatus: 'calendar:status',
   calendarConnect: 'calendar:connect',
   calendarCancelConnect: 'calendar:cancelConnect',
@@ -64,7 +67,18 @@ export const IPC = {
 
 export type CaptureMode = 'mix' | 'mic-only'
 
-export type RecordingPhase = 'idle' | 'recording' | 'stopping'
+export type RecordingPhase = 'idle' | 'recording' | 'stopping' | 'finalizing'
+
+export interface RecoveredRecordingView {
+  id: string
+  title: string
+  durationMs: number
+}
+
+export interface RecordingRecoveryNotice {
+  count: number
+  recordings: RecoveredRecordingView[]
+}
 
 export interface RecordingStatus {
   phase: RecordingPhase
@@ -284,7 +298,10 @@ export interface MeetrecApi {
     start: () => Promise<RecordingStartResult>
     stop: () => Promise<RecordingStopResult>
     status: () => Promise<RecordingStatus>
+    recovered: () => Promise<RecordingRecoveryNotice | null>
+    dismissRecovered: () => Promise<void>
     onChanged: (listener: (status: RecordingStatus) => void) => () => void
+    onRecovered: (listener: (notice: RecordingRecoveryNotice | null) => void) => () => void
   }
   calendar: {
     status: () => Promise<CalendarStatus>

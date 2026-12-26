@@ -4,7 +4,8 @@ import type {
   LibraryDetail,
   LibraryJobProgress,
   LibraryListItem,
-  RecordingMetaView
+  RecordingMetaView,
+  RecordingRecoveryNotice
 } from '../../electron/shared/ipc-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
 import { elapsedLabel, nextJobView, type JobView } from '@/lib/job-progress'
@@ -15,6 +16,7 @@ export const useLibraryStore = defineStore('library', () => {
   const error = ref<string | null>(null)
   const loading = ref(false)
   const busy = ref(false)
+  const recoveryNotice = ref<RecordingRecoveryNotice | null>(null)
   const jobProgress = ref<JobView | null>(null)
   const jobElapsed = ref('00:00')
   let sealedStartedAt: number | null = null
@@ -73,6 +75,29 @@ export const useLibraryStore = defineStore('library', () => {
 
   if (typeof window !== 'undefined' && window.meetrec) {
     window.meetrec.library.onJobProgress(applyProgress)
+    window.meetrec.recording.onRecovered((notice) => {
+      recoveryNotice.value = notice
+      if (notice && notice.count > 0) {
+        void refreshQuiet()
+      }
+    })
+  }
+
+  async function loadRecoveryNotice(): Promise<void> {
+    try {
+      recoveryNotice.value = await useMeetrec().recording.recovered()
+    } catch {
+      // Ignore if recovery status is unavailable.
+    }
+  }
+
+  async function dismissRecoveryNotice(): Promise<void> {
+    recoveryNotice.value = null
+    try {
+      await useMeetrec().recording.dismissRecovered()
+    } catch {
+      // Already dismissed locally.
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -175,8 +200,11 @@ export const useLibraryStore = defineStore('library', () => {
     error,
     loading,
     busy,
+    recoveryNotice,
     jobProgress,
     jobElapsed,
+    loadRecoveryNotice,
+    dismissRecoveryNotice,
     refresh,
     open,
     saveSpeakers,

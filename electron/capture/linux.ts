@@ -1,7 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
-import type { AudioCapture, CaptureMode, CaptureStartOptions, CaptureStopResult } from './types'
+import { mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import type {
+  AudioCapture,
+  CaptureMode,
+  CaptureStartOptions,
+  CaptureStartResult,
+  CaptureStopResult
+} from './types'
 import { durationMs } from './duration'
 import { resolveFfmpegBinary } from './ffmpeg-binary'
 import { attachExitMonitor, waitForStart } from './process-watch'
@@ -11,6 +17,14 @@ import {
   parseFfmpegPulseSources,
   type PulseDevices
 } from './pulse-devices'
+import {
+  captureBannerArgs,
+  createStderrMonitor,
+  DEFAULT_SEGMENT_TIME_SEC,
+  hasNonEmptyCaptureOutput,
+  segmentOutputArgs,
+  SILENCE_DETECT_FILTER
+} from './silence-detect'
 
 const SAMPLE_RATE = 48000
 
@@ -45,9 +59,7 @@ export class LinuxCapture implements AudioCapture {
     this.startGraceMs = deps?.startGraceMs ?? 400
   }
 
-  async start(
-    opts: CaptureStartOptions
-  ): Promise<{ captureMode: CaptureMode; note: string | null }> {
+  async start(opts: CaptureStartOptions): Promise<CaptureStartResult> {
     if (this.running) {
       throw new Error('A recording is already in progress.')
     }
@@ -59,15 +71,18 @@ export class LinuxCapture implements AudioCapture {
     const devices = await this.detectDevices(ffmpeg)
     const plan = planCapture(devices)
     const sampleRate = opts.sampleRate ?? SAMPLE_RATE
-    const args = ffmpegArgs(plan, opts.outPath, sampleRate)
-    const child = this.spawnProcess(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const segmentTimeSec = opts.segmentTimeSec ?? DEFAULT_SEGMENT_TIME_SEC
+    if (opts.outPath.includes('%')) {
+      await mkdir(dirname(opts.outPath), { recursive: true })
+    }
+    const args = ffmpegArgs(plan, opts.outPath, sampleRate, segmentTimeSec)
+    const child = this.spawnProcess(ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'] })
 
-    const stderrChunks: Buffer[] = []
+    const stderr = createStderrMonitor(opts.onSilenceEvent)
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderrChunks.push(chunk)
-      if (stderrChunks.length > 40) stderrChunks.shift()
+      stderr.push(chunk)
     })
-    const readStderr = (): string => Buffer.concat(stderrChunks).toString('utf8')
+    const readStderr = (): string => stderr.readTail()
 
     const failedEarly = await waitForStart(child, this.startGraceMs)
     if (failedEarly) {
@@ -88,7 +103,7 @@ export class LinuxCapture implements AudioCapture {
       opts.onUnexpectedExit?.(event)
     })
     this.running = running
-    return { captureMode: plan.mode, note: plan.note }
+    return { captureMode: plan.mode, note: plan.note, pid: child.pid ?? null }
   }
 
   async stop(): Promise<CaptureStopResult> {
@@ -101,9 +116,8 @@ export class LinuxCapture implements AudioCapture {
 
     await quitFfmpeg(running.child)
     const stoppedAtMs = Date.now()
-    const bytes = await fileSize(running.outPath)
-    if (bytes < 44) {
-      throw new Error(`Recording file is empty: ${running.outPath}`)
+    if (!(await hasNonEmptyCaptureOutput(running.outPath))) {
+      throw new Error(`Recording output is empty: ${running.outPath}`)
     }
 
     return {
@@ -167,14 +181,13 @@ export function planCapture(devices: PulseDevices): {
 export function ffmpegArgs(
   plan: { mode: CaptureMode; mic: string; monitor: string | null },
   outPath: string,
-  sampleRate: number
+  sampleRate: number,
+  segmentTimeSec = DEFAULT_SEGMENT_TIME_SEC
 ): string[] {
   const rate = String(sampleRate)
   if (plan.mode === 'mix' && plan.monitor) {
     return [
-      '-hide_banner',
-      '-loglevel',
-      'error',
+      ...captureBannerArgs(),
       '-f',
       'pulse',
       '-ac',
@@ -195,17 +208,13 @@ export function ffmpegArgs(
       `[0:a]aformat=sample_fmts=s16:sample_rates=${rate}:channel_layouts=mono[mic];` +
         `[1:a]aformat=sample_fmts=s16:sample_rates=${rate}:channel_layouts=stereo[sys];` +
         '[mic][sys]amix=inputs=2:duration=longest:dropout_transition=0,' +
-        'aformat=sample_fmts=s16:channel_layouts=stereo',
-      '-c:a',
-      'pcm_s16le',
-      outPath
+        `aformat=sample_fmts=s16:channel_layouts=stereo,${SILENCE_DETECT_FILTER}`,
+      ...segmentOutputArgs(outPath, 2, sampleRate, segmentTimeSec)
     ]
   }
 
   return [
-    '-hide_banner',
-    '-loglevel',
-    'error',
+    ...captureBannerArgs(),
     '-f',
     'pulse',
     '-ac',
@@ -214,9 +223,9 @@ export function ffmpegArgs(
     rate,
     '-i',
     plan.mic,
-    '-c:a',
-    'pcm_s16le',
-    outPath
+    '-af',
+    SILENCE_DETECT_FILTER,
+    ...segmentOutputArgs(outPath, 1, sampleRate, segmentTimeSec)
   ]
 }
 
@@ -237,14 +246,17 @@ function quitFfmpeg(child: ChildProcess): Promise<void> {
       clearTimeout(timer)
       reject(error)
     })
-    child.kill('SIGINT')
+    const stdin = child.stdin
+    if (!stdin || stdin.destroyed || !stdin.writable) {
+      child.kill('SIGINT')
+      return
+    }
+    stdin.once('error', () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGINT')
+    })
+    stdin.write('q\n')
+    stdin.end()
   })
-}
-
-async function fileSize(path: string): Promise<number> {
-  await access(path, constants.R_OK)
-  const info = await stat(path)
-  return info.size
 }
 
 async function defaultWhich(bin: string): Promise<boolean> {

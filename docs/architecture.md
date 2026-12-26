@@ -44,7 +44,7 @@ One domain, one folder. Cross-domain calls go through small facades or IPC handl
 
 One folder per recording (see [recorder-ui.md](recorder-ui.md)), under Electron `userData`:
 
-- `recordings/<id>/audio.mp3` — durable library audio. Start writes `audio.wav` in that folder; Stop encodes 96 kbps MP3 and deletes the WAV. Legacy flat or unencoded WAVs migrate in a deduplicated background job that skips the active recording. Every stop path (IPC, tray, calendar, silence auto-stop, `powerMonitor`, and quit guard) runs through the unified `stopRecording` helper so `afterSaved` hooks (cloud upload and migration) always run.
+- `recordings/<id>/audio.mp3` — durable library audio. Start records rolling 10-second 96 kbps MP3 segments under `recordings/<id>/segments/seg-%05d.mp3` alongside an atomic `recordings/<id>/session.json` journal (updated on a periodic heartbeat). Stop waits for ffmpeg `q\n` flush, enters `'finalizing'`, stream-copy concatenates segments atomically (`audio.mp3.tmp` → `audio.mp3`, or atomic copy+rename for a single segment), probes real audio duration, commits `meta.json`, and only then removes `session.json` and `segments/`. Startup crash recovery finalizes any interrupted `session.json` or orphaned `segments/` folders and notifies the Library UI. Legacy flat or unencoded WAVs still migrate in a deduplicated background job that skips the active recording and any folder with an active `session.json`. Every stop path (IPC, tray, calendar, silence auto-stop, `powerMonitor`, and quit guard) runs through the unified `stopRecording` helper so `afterSaved` hooks (cloud upload and migration) always run.
 - `recordings/<id>/meta.json`
 - `recordings/<id>/transcript.json`
 - `recordings/<id>/summary.md`

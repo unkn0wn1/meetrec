@@ -1,5 +1,5 @@
 import type { CalendarStatus } from '../../shared/calendar-contract'
-import type { CaptureMode } from '../../shared/ipc-contract'
+import type { CaptureMode, RecordingPhase } from '../../shared/ipc-contract'
 import type { RecordingCalendarLink } from '../recording/meta'
 import type { SecretStore } from '../settings/secret-store'
 import type { CalendarPreferences } from './preferences'
@@ -9,7 +9,7 @@ import type { CalendarRuntimeState } from './state-file'
 import type { TrayModel } from './tray-model'
 
 export interface RecordingPort {
-  status(): { phase: 'idle' | 'recording' | 'stopping' }
+  status(): { phase: RecordingPhase }
   recordingId(): string | null
   start(input?: {
     title?: string | null

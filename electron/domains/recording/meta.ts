@@ -40,6 +40,7 @@ export interface RecordingMeta {
   note: string | null
   title: string | null
   calendar: RecordingCalendarLink | null
+  recovered?: boolean
   uploads?: RecordingUploads
   paths: {
     audio: string
@@ -169,6 +170,7 @@ export function parseMeta(raw: string): RecordingMeta | null {
     note: typeof record.note === 'string' ? record.note : null,
     title: typeof record.title === 'string' && record.title.trim() ? record.title : null,
     calendar: parseCalendarLink(record.calendar),
+    ...(record.recovered === true ? { recovered: true } : {}),
     ...uploadField(parseUploads(record.uploads)),
     paths: {
       audio: typeof pathRecord.audio === 'string' ? pathRecord.audio : 'audio.wav',

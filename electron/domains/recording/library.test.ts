@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LibraryService } from './library'
 import { recordingLayout } from './layout'
 import { emptyMeta, type RecordingUploads } from './meta'
+import { removeSessionJournal, writeSessionJournal } from './session-journal'
 import { scanRecordings, writeMeta } from './store'
 
 describe('LibraryService.detail audio url', () => {
@@ -24,6 +25,43 @@ describe('LibraryService.detail audio url', () => {
     writeFileSync(layout.audioPath, 'mp3')
     const detail = await new LibraryService(() => root).detail(id)
     expect(detail.audioUrl).toBe(`meetrec://recording/${encodeURIComponent(id)}/audio.mp3`)
+  })
+
+  it('excludes active unfinalized recordings from LibraryService.list() until finalized', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'meetrec-lib-active-'))
+    dirs.push(root)
+    const activeId = '2026-09-25T16-00-00-000Z-live01'
+    const doneId = '2026-09-25T15-00-00-000Z-done01'
+    const activeLayout = recordingLayout(root, activeId)
+    const doneLayout = recordingLayout(root, doneId)
+    await writeMeta(root, emptyMeta({ id: activeId, startedAt: '2026-09-25T16:00:00.000Z' }))
+    await writeSessionJournal(activeLayout.dir, {
+      recordingId: activeId,
+      startedAt: '2026-09-25T16:00:00.000Z',
+      lastSeenAt: '2026-09-25T16:00:05.000Z',
+      segmentDir: activeLayout.segmentsDir,
+      format: 'mp3-segments',
+      pid: process.pid,
+      status: 'recording'
+    })
+    await writeMeta(root, emptyMeta({ id: doneId, startedAt: '2026-09-25T15:00:00.000Z' }))
+    writeFileSync(doneLayout.audioPath, 'mp3')
+
+    let currentActive: string | null = activeId
+    const service = new LibraryService(
+      () => root,
+      unusedAuth,
+      undefined,
+      () => currentActive
+    )
+
+    expect((await service.list()).map((item) => item.id)).toEqual([doneId])
+
+    writeFileSync(activeLayout.audioPath, 'finalized-mp3')
+    await removeSessionJournal(activeLayout.dir)
+    currentActive = null
+
+    expect((await service.list()).map((item) => item.id)).toEqual([activeId, doneId])
   })
 })
 

@@ -3,6 +3,10 @@ import { join } from 'node:path'
 export const LIBRARY_AUDIO_FILE = 'audio.mp3'
 export const CAPTURE_AUDIO_FILE = 'audio.wav'
 export const LIBRARY_MP3_PARTIAL = 'audio.mp3.partial'
+export const LIBRARY_AUDIO_TMP_FILE = 'audio.mp3.tmp'
+export const SEGMENTS_DIR = 'segments'
+export const SEGMENT_PATTERN = 'seg-%05d.mp3'
+export const SESSION_JOURNAL_FILE = 'session.json'
 export const META_FILE = 'meta.json'
 export const TRANSCRIPT_FILE = 'transcript.json'
 export const SUMMARY_FILE = 'summary.md'
@@ -11,8 +15,14 @@ export interface RecordingLayout {
   dir: string
   /** Durable library file after a successful stop (`audio.mp3`). */
   audioPath: string
-  /** PCM path capture and silence-watch use until encode deletes it. */
+  /** Legacy PCM path used by older WAV recordings and background migration. */
   captureAudioPath: string
+  /** Rolling live MP3 segments folder during active capture. */
+  segmentsDir: string
+  /** FFmpeg segment output pattern (`segments/seg-%05d.mp3`). */
+  segmentPatternPath: string
+  /** Atomic session journal (`session.json`) present only while recording/finalizing. */
+  sessionPath: string
   metaPath: string
   transcriptPath: string
   summaryPath: string
@@ -20,10 +30,14 @@ export interface RecordingLayout {
 
 export function recordingLayout(recordingsDir: string, id: string): RecordingLayout {
   const dir = join(recordingsDir, id)
+  const segmentsDir = join(dir, SEGMENTS_DIR)
   return {
     dir,
     audioPath: join(dir, LIBRARY_AUDIO_FILE),
     captureAudioPath: join(dir, CAPTURE_AUDIO_FILE),
+    segmentsDir,
+    segmentPatternPath: join(segmentsDir, SEGMENT_PATTERN),
+    sessionPath: join(dir, SESSION_JOURNAL_FILE),
     metaPath: join(dir, META_FILE),
     transcriptPath: join(dir, TRANSCRIPT_FILE),
     summaryPath: join(dir, SUMMARY_FILE)

@@ -24,7 +24,15 @@ onMounted(() => {
           "
           role="status"
         >
-          {{ session.isStopping ? 'Stopping…' : session.isRecording ? 'Recording' : 'Idle' }}
+          {{
+            session.isFinalizing
+              ? 'Saving recording...'
+              : session.isStopping
+                ? 'Stopping…'
+                : session.isRecording
+                  ? 'Recording'
+                  : 'Idle'
+          }}
         </p>
       </div>
 
@@ -33,7 +41,7 @@ onMounted(() => {
         <p class="mt-2 text-sm text-muted-foreground">
           <template v-if="session.captureMode === 'mix'">Mic + system audio</template>
           <template v-else-if="session.captureMode === 'mic-only'">Microphone only</template>
-          <template v-else>Mic and system monitor, one local WAV</template>
+          <template v-else>Mic and system monitor, saved locally as MP3</template>
         </p>
         <p
           v-if="!session.captureSupported && session.unsupportedReason"
@@ -56,7 +64,7 @@ onMounted(() => {
 
       <div class="flex gap-3">
         <Button
-          v-if="!session.isRecording && !session.isStopping"
+          v-if="!session.isRecording && !session.isSaving"
           size="lg"
           class="flex-1"
           :disabled="session.busy || !session.captureSupported"
@@ -69,10 +77,10 @@ onMounted(() => {
           size="lg"
           variant="destructive"
           class="flex-1"
-          :disabled="session.busy || session.isStopping"
+          :disabled="session.busy || session.isSaving"
           @click="session.stop()"
         >
-          {{ session.isStopping ? 'Saving…' : 'Stop' }}
+          {{ session.isSaving ? 'Saving recording...' : 'Stop' }}
         </Button>
       </div>
 

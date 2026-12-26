@@ -31,11 +31,20 @@ export function buildRecordingFolder(
   id: string
   dir: string
   audioPath: string
+  segmentsDir: string
+  segmentPatternPath: string
 } {
   const id = createRecordingId(now)
   const dir = join(ensureRecordingsDir(recordingsDir), id)
+  const segmentsDir = join(dir, 'segments')
   mkdirSync(dir, { recursive: true })
-  return { id, dir, audioPath: join(dir, 'audio.wav') }
+  return {
+    id,
+    dir,
+    audioPath: join(dir, 'audio.wav'),
+    segmentsDir,
+    segmentPatternPath: join(segmentsDir, 'seg-%05d.mp3')
+  }
 }
 
 export function isSafeRecordingId(id: string): boolean {

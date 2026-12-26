@@ -19,6 +19,8 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
 
   const isRecording = computed(() => phase.value === 'recording')
   const isStopping = computed(() => phase.value === 'stopping')
+  const isFinalizing = computed(() => phase.value === 'finalizing')
+  const isSaving = computed(() => phase.value === 'stopping' || phase.value === 'finalizing')
 
   function applyStatus(status: {
     phase: RecordingPhase
@@ -138,6 +140,8 @@ export const useRecordingSessionStore = defineStore('recordingSession', () => {
     elapsedLabel,
     isRecording,
     isStopping,
+    isFinalizing,
+    isSaving,
     clearError,
     refresh,
     start,

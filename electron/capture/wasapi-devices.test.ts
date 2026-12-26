@@ -93,14 +93,21 @@ describe('planWasapiCapture', () => {
     expect(plan.system).toBe('Speakers (Realtek(R) Audio)')
     expect(plan.note).toBeNull()
 
-    const args = ffmpegArgs(plan, 'audio.wav', 48000)
-    expect(args.filter((_, index) => args[index - 1] === '-f')).toEqual(['wasapi', 'wasapi'])
+    const args = ffmpegArgs(plan, 'segments/seg-%05d.mp3', 48000)
+    expect(args.filter((_, index) => args[index - 1] === '-f')).toEqual([
+      'wasapi',
+      'wasapi',
+      'segment'
+    ])
     const loopbackAt = args.indexOf('-loopback')
     expect(args[loopbackAt + 1]).toBe('1')
     expect(args.indexOf('Headset Mic')).toBeLessThan(loopbackAt)
     expect(args.indexOf('Speakers (Realtek(R) Audio)')).toBeGreaterThan(loopbackAt)
     expect(args.some((arg) => arg.includes('amix=inputs=2'))).toBe(true)
-    expect(args).toContain('pcm_s16le')
+    expect(args.some((arg) => arg.includes('silencedetect=n=-45dB:d=2'))).toBe(true)
+    expect(args).toContain('libmp3lame')
+    expect(args).toContain('96k')
+    expect(args[args.indexOf('-ac') + 1]).toBe('2')
   })
 
   it('uses loopback_device= or loopback_system=true when that is the help form', () => {
