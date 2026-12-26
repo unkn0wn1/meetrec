@@ -1,49 +1,37 @@
 #!/usr/bin/env node
 /**
- * Download pinned BtbN LGPL-static ffmpeg into vendor/ffmpeg (gitignored).
+ * Download BtbN LGPL-static ffmpeg into vendor/ffmpeg (gitignored).
+ * Defaults to BtbN's permanent `latest` release tag and verifies SHA-256
+ * against that release's `checksums.sha256` (or explicit MEETREC_FFMPEG_SHA256 pin).
  * dist scripts call this. npm run build does not.
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import {
+  chmod,
+  copyFile,
   mkdir,
   readdir,
   readFile,
   rename,
   rm,
   stat,
-  copyFile,
-  chmod,
   writeFile
 } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
+import {
+  buildSourceText,
+  resolveChecksumEntry,
+  resolveFetchConfig,
+  selectedPlatforms
+} from './fetch-ffmpeg-lib.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const VENDOR = join(ROOT, 'vendor', 'ffmpeg')
-const TAG = 'autobuild-2026-09-22-13-18'
-const VERSION = 'n9.0.2-3-ga5923073bf'
-
-/** @type {Record<string, { id: string, binary: string, archive: string, sha256: string, pulse: boolean }>} */
-const BUILDS = {
-  linux: {
-    id: 'linux-x64',
-    binary: 'ffmpeg',
-    archive: 'ffmpeg-n9.0.2-3-ga5923073bf-linux64-lgpl-9.0.tar.xz',
-    sha256: '22ec6acfed2f1fcd5a7b911a2d4bf87f1f343e75ac1e1f26bfaa05667d4c4906',
-    pulse: true
-  },
-  win: {
-    id: 'win-x64',
-    binary: 'ffmpeg.exe',
-    archive: 'ffmpeg-n9.0.2-3-ga5923073bf-win64-lgpl-9.0.zip',
-    sha256: 'cb3a7c1164079cd9e32493c3c4ca02093508dd491788a84db360c4b97fdd3820',
-    pulse: false
-  }
-}
 
 main().catch((error) => {
   console.error('[fetch:ffmpeg]', error instanceof Error ? error.message : error)
@@ -52,117 +40,129 @@ main().catch((error) => {
 
 async function main() {
   const platforms = selectedPlatforms(process.argv.slice(2))
+  /** @type {Map<string, string>} */
+  const checksumCache = new Map()
   for (const platform of platforms) {
-    await fetchPlatform(platform)
+    await fetchPlatform(platform, checksumCache)
   }
 }
 
 /**
- * @param {string[]} argv
- * @returns {Array<'linux' | 'win'>}
+ * @param {'linux' | 'win'} platform
+ * @param {Map<string, string>} checksumCache
  */
-function selectedPlatforms(argv) {
-  const flag = argv.indexOf('--platform')
-  if (flag === -1) {
-    if (argv.length > 0) throw new Error(`Unknown argument: ${argv[0]}`)
-    return [hostPlatform()]
-  }
-  const value = argv[flag + 1]
-  const rest = argv.filter((_, index) => index !== flag && index !== flag + 1)
-  if (rest.length > 0) throw new Error(`Unknown argument: ${rest[0]}`)
-  if (value === 'linux' || value === 'win') return [value]
-  if (value === 'all') return ['linux', 'win']
-  throw new Error('Use --platform linux, win, or all.')
-}
-
-/** @returns {'linux' | 'win'} */
-function hostPlatform() {
-  if (process.platform === 'linux') return 'linux'
-  if (process.platform === 'win32') return 'win'
-  throw new Error('Pass --platform linux, win, or all.')
-}
-
-/** @param {'linux' | 'win'} platform */
-async function fetchPlatform(platform) {
-  const build = BUILDS[platform]
-  const outDir = join(VENDOR, build.id)
-  if (await isCurrent(outDir, build)) {
-    console.log(`[fetch:ffmpeg] ${build.id} already matches ${VERSION}`)
+async function fetchPlatform(platform, checksumCache) {
+  const config = resolveFetchConfig(platform)
+  const resolved = await resolveReleaseArtifact(config, checksumCache)
+  const outDir = join(VENDOR, config.id)
+  if (await isCurrent(outDir, config.binary, resolved.sha256)) {
+    console.log(`[fetch:ffmpeg] ${config.id} already matches ${resolved.archive}`)
     return
   }
 
-  const url = `https://github.com/BtbN/FFmpeg-Builds/releases/download/${TAG}/${build.archive}`
   const cacheDir = join(VENDOR, '.cache')
-  const archivePath = join(cacheDir, build.archive)
+  const archivePath = join(cacheDir, resolved.archive)
   await mkdir(cacheDir, { recursive: true })
-  if (!(await hashMatches(archivePath, build.sha256))) {
-    console.log(`[fetch:ffmpeg] downloading ${url}`)
-    await download(url, archivePath)
+  if (!(await hashMatches(archivePath, resolved.sha256))) {
+    console.log(`[fetch:ffmpeg] downloading ${resolved.url}`)
+    await download(resolved.url, archivePath)
   }
   const actual = await sha256File(archivePath)
-  if (actual !== build.sha256) {
+  if (actual !== resolved.sha256) {
     await rm(archivePath, { force: true })
-    throw new Error(`SHA-256 mismatch for ${build.archive}: ${actual}`)
+    throw new Error(
+      `SHA-256 mismatch for ${resolved.archive}: expected ${resolved.sha256}, got ${actual}`
+    )
   }
 
-  const extractDir = join(cacheDir, `extract-${build.id}`)
+  const extractDir = join(cacheDir, `extract-${config.id}`)
   await rm(extractDir, { recursive: true, force: true })
   await mkdir(extractDir, { recursive: true })
   await extract(archivePath, extractDir)
 
-  const packed = await findPackedBinary(extractDir, build.binary)
-  const staging = join(VENDOR, `.${build.id}.partial`)
+  const packed = await findPackedBinary(extractDir, config.binary)
+  const staging = join(VENDOR, `.${config.id}.partial`)
   await rm(staging, { recursive: true, force: true })
   await mkdir(staging, { recursive: true })
-  const stagedBinary = join(staging, build.binary)
+  const stagedBinary = join(staging, config.binary)
   await copyFile(packed.binary, stagedBinary)
   await chmod(stagedBinary, 0o755)
   const licenses = await copyLicenses(packed.root, staging)
-  await assertBinary(stagedBinary, build)
-  await writeFile(join(staging, 'SOURCE.txt'), sourceText(build, url), 'utf8')
+  await assertBinary(stagedBinary, config)
+  await writeFile(
+    join(staging, 'SOURCE.txt'),
+    buildSourceText({
+      tag: config.tag,
+      archive: resolved.archive,
+      url: resolved.url,
+      sha256: resolved.sha256,
+      checksumSource: resolved.checksumSource
+    }),
+    'utf8'
+  )
 
   await rm(outDir, { recursive: true, force: true })
   await rename(staging, outDir)
   await rm(extractDir, { recursive: true, force: true })
 
-  const info = await stat(join(outDir, build.binary))
+  const info = await stat(join(outDir, config.binary))
   const mib = (info.size / (1024 * 1024)).toFixed(1)
-  console.log(`[fetch:ffmpeg] ${build.id} ready (${mib} MiB, ${licenses.join(', ')})`)
+  console.log(`[fetch:ffmpeg] ${config.id} ready (${mib} MiB, ${licenses.join(', ')})`)
+}
+
+/**
+ * @param {ReturnType<typeof resolveFetchConfig>} config
+ * @param {Map<string, string>} checksumCache
+ */
+async function resolveReleaseArtifact(config, checksumCache) {
+  if (config.pinnedSha256) {
+    return {
+      archive: config.archive,
+      url: config.archiveUrl,
+      sha256: config.pinnedSha256,
+      checksumSource: 'env-pin'
+    }
+  }
+  let checksumsText = checksumCache.get(config.checksumsUrl)
+  if (checksumsText === undefined) {
+    console.log(`[fetch:ffmpeg] fetching checksums ${config.checksumsUrl}`)
+    const response = await fetch(config.checksumsUrl)
+    if (!response.ok) {
+      throw new Error(`Failed to fetch checksums (${response.status}) from ${config.checksumsUrl}`)
+    }
+    checksumsText = await response.text()
+    checksumCache.set(config.checksumsUrl, checksumsText)
+  }
+  const entry = resolveChecksumEntry(
+    checksumsText,
+    config.platform,
+    config.archive,
+    config.explicitArchive
+  )
+  return {
+    archive: entry.archive,
+    url: `${config.baseUrl}/${entry.archive}`,
+    sha256: entry.sha256,
+    checksumSource: config.checksumsUrl
+  }
 }
 
 /**
  * @param {string} outDir
- * @param {{ binary: string, sha256: string }} build
+ * @param {string} binary
+ * @param {string} expectedSha256
  */
-async function isCurrent(outDir, build) {
-  if (!(await isFile(join(outDir, build.binary)))) return false
+async function isCurrent(outDir, binary, expectedSha256) {
+  if (!(await isFile(join(outDir, binary)))) return false
   let text = ''
   try {
     text = await readFile(join(outDir, 'SOURCE.txt'), 'utf8')
   } catch {
     return false
   }
-  if (!text.includes(`sha256: ${build.sha256}`)) return false
+  if (!text.includes(`sha256: ${expectedSha256}`)) return false
   const names = await readdir(outDir)
   return names.some((name) => /^(LICENSE|COPYING)/i.test(name))
-}
-
-/**
- * @param {{ archive: string, sha256: string }} build
- * @param {string} url
- */
-function sourceText(build, url) {
-  return [
-    'project: BtbN/FFmpeg-Builds',
-    'variant: lgpl-static',
-    `version: ${VERSION}`,
-    `tag: ${TAG}`,
-    `archive: ${build.archive}`,
-    `url: ${url}`,
-    `sha256: ${build.sha256}`,
-    'license: GNU LGPLv3 (FFmpeg COPYING.LGPLv3, shipped as LICENSE.txt)',
-    ''
-  ].join('\n')
 }
 
 /**
@@ -272,12 +272,13 @@ async function assertBinary(binary, build) {
   const header = Buffer.alloc(4)
   const stream = createReadStream(binary, { start: 0, end: 3 })
   await new Promise((resolve, reject) => {
+    /** @type {Buffer[]} */
     const chunks = []
-    stream.on('data', (chunk) => chunks.push(chunk))
+    stream.on('data', (chunk) => chunks.push(/** @type {Buffer} */ (chunk)))
     stream.on('error', reject)
     stream.on('end', () => {
       Buffer.concat(chunks).copy(header)
-      resolve()
+      resolve(undefined)
     })
   })
   if (build.binary.endsWith('.exe')) {
@@ -331,7 +332,7 @@ function run(cmd, args) {
       reject(error)
     })
     child.once('exit', (code) => {
-      if (code === 0) resolve()
+      if (code === 0) resolve(undefined)
       else reject(new Error(`${cmd} exited ${code ?? 'unknown'}`))
     })
   })

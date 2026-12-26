@@ -1,6 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type {
+  CloudStatusChangeEvent,
+  CloudUploadProvider,
+  CloudUploadResult
+} from '../../electron/shared/cloud-contract'
+import type {
   LibraryDetail,
   LibraryJobProgress,
   LibraryListItem,
@@ -17,6 +22,7 @@ export const useLibraryStore = defineStore('library', () => {
   const error = ref<string | null>(null)
   const loading = ref(false)
   const busy = ref(false)
+  const retryingUploadId = ref<string | null>(null)
   const recoveryNotice = ref<RecordingRecoveryNotice | null>(null)
   const jobProgress = ref<JobView | null>(null)
   const jobElapsed = ref('00:00')
@@ -74,8 +80,44 @@ export const useLibraryStore = defineStore('library', () => {
     busy.value = false
   }
 
+  function applyCloudStatus(event: CloudStatusChangeEvent): void {
+    let matched = false
+    items.value = items.value.map((item) => {
+      if (item.id !== event.recordingId) return item
+      matched = true
+      const nextProvider = event.cloudProvider ?? item.cloudProvider
+      return {
+        ...item,
+        cloudStatus: event.cloudStatus,
+        cloudError: event.cloudError,
+        cloudProvider: nextProvider,
+        hasGoogleDrive:
+          event.cloudStatus === 'uploaded' && nextProvider === 'google'
+            ? true
+            : item.hasGoogleDrive,
+        hasOneDrive:
+          event.cloudStatus === 'uploaded' && nextProvider === 'microsoft' ? true : item.hasOneDrive
+      }
+    })
+    if (detail.value?.meta.id === event.recordingId) {
+      detail.value = {
+        ...detail.value,
+        meta: {
+          ...detail.value.meta,
+          cloudStatus: event.cloudStatus,
+          cloudError: event.cloudError,
+          cloudProvider: event.cloudProvider ?? detail.value.meta.cloudProvider
+        }
+      }
+    }
+    if (!matched) {
+      void refreshQuiet()
+    }
+  }
+
   if (typeof window !== 'undefined' && window.meetrec) {
     window.meetrec.library.onJobProgress(applyProgress)
+    window.meetrec.cloud?.onChanged?.(applyCloudStatus)
     window.meetrec.recording.onRecovered((notice) => {
       recoveryNotice.value = notice
       if (notice && notice.count > 0) {
@@ -187,6 +229,31 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
+  async function retryCloudUpload(
+    id: string,
+    provider: CloudUploadProvider
+  ): Promise<CloudUploadResult> {
+    retryingUploadId.value = id
+    try {
+      const result = await useMeetrec().cloud.upload({ recordingId: id, provider })
+      await refreshQuiet()
+      if (detail.value?.meta.id === id) {
+        try {
+          detail.value = await useMeetrec().library.detail(id)
+        } catch {
+          // Keep existing detail view on transient refresh error.
+        }
+      }
+      return result
+    } catch (caught) {
+      return { ok: false, message: messageFrom(caught, 'Upload failed.') }
+    } finally {
+      if (retryingUploadId.value === id) {
+        retryingUploadId.value = null
+      }
+    }
+  }
+
   async function refreshQuiet(): Promise<void> {
     try {
       items.value = await useMeetrec().library.list()
@@ -201,6 +268,7 @@ export const useLibraryStore = defineStore('library', () => {
     error,
     loading,
     busy,
+    retryingUploadId,
     recoveryNotice,
     jobProgress,
     jobElapsed,
@@ -211,6 +279,7 @@ export const useLibraryStore = defineStore('library', () => {
     saveSpeakers,
     transcribe,
     summarize,
-    remove
+    remove,
+    retryCloudUpload
   }
 })

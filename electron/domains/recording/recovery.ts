@@ -1,6 +1,7 @@
 import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isSafeRecordingId } from '../../capture/paths'
+import type { CloudStatusChangeEvent } from '../../shared/cloud-contract'
 import { cleanupSessionArtifacts, type FinalizeSegmentsFn } from './finalize-recording'
 import {
   LIBRARY_AUDIO_FILE,
@@ -18,6 +19,8 @@ import {
 import { readSessionJournal, type SessionJournal } from './session-journal'
 import { readMeta, writeMeta } from './store'
 
+export const INTERRUPTED_UPLOAD_ERROR = 'Upload was interrupted before finishing.'
+
 export interface RecoveredRecordingItem {
   id: string
   title: string
@@ -28,6 +31,7 @@ export interface RecoveredRecordingItem {
 export interface RecoverySummary {
   recovered: RecoveredRecordingItem[]
   cleanedEmpty: string[]
+  uploadsReset: CloudStatusChangeEvent[]
   failed: { id: string; error: string }[]
 }
 
@@ -49,7 +53,12 @@ export async function recoverInterruptedRecordings(
   recordingsDir: string,
   options?: RecoveryOptions
 ): Promise<RecoverySummary> {
-  const summary: RecoverySummary = { recovered: [], cleanedEmpty: [], failed: [] }
+  const summary: RecoverySummary = {
+    recovered: [],
+    cleanedEmpty: [],
+    uploadsReset: [],
+    failed: []
+  }
   let entries
   try {
     entries = await readdir(recordingsDir, { withFileTypes: true })
@@ -90,6 +99,7 @@ async function recoverFolder(
   const hasSegmentsDir = Boolean(segDirInfo?.isDirectory())
 
   if (!journal && (!hasSegmentsDir || hasMp3)) {
+    await recoverInterruptedUpload(recordingsDir, id, summary, options)
     return
   }
 
@@ -116,9 +126,20 @@ async function recoverFolder(
       endedAt: base.endedAt ?? endedAt,
       durationMs: base.durationMs > 0 ? base.durationMs : durationMs,
       recovered: true,
+      ...(base.cloudStatus === 'uploading'
+        ? { cloudStatus: 'failed' as const, cloudError: INTERRUPTED_UPLOAD_ERROR }
+        : {}),
       paths: { ...base.paths, audio: LIBRARY_AUDIO_FILE }
     }
     await writeMeta(recordingsDir, updated)
+    if (base.cloudStatus === 'uploading') {
+      summary.uploadsReset.push({
+        recordingId: id,
+        cloudStatus: 'failed',
+        cloudError: INTERRUPTED_UPLOAD_ERROR,
+        cloudProvider: base.cloudProvider ?? null
+      })
+    }
     await cleanupSessionArtifacts(layout.dir, layout.segmentsDir)
     await rm(join(layout.dir, LIBRARY_AUDIO_TMP_FILE), { force: true }).catch(() => undefined)
     summary.recovered.push({
@@ -158,15 +179,49 @@ async function recoverFolder(
     endedAt,
     durationMs,
     recovered: true,
+    ...(base.cloudStatus === 'uploading'
+      ? { cloudStatus: 'failed' as const, cloudError: INTERRUPTED_UPLOAD_ERROR }
+      : {}),
     paths: { ...base.paths, audio: LIBRARY_AUDIO_FILE }
   }
   await writeMeta(recordingsDir, updated)
+  if (base.cloudStatus === 'uploading') {
+    summary.uploadsReset.push({
+      recordingId: id,
+      cloudStatus: 'failed',
+      cloudError: INTERRUPTED_UPLOAD_ERROR,
+      cloudProvider: base.cloudProvider ?? null
+    })
+  }
   await cleanupSessionArtifacts(layout.dir, layout.segmentsDir)
   summary.recovered.push({
     id,
     title: displayTitle(updated),
     durationMs,
     segmentCount: result.segmentCount
+  })
+}
+
+async function recoverInterruptedUpload(
+  recordingsDir: string,
+  id: string,
+  summary: RecoverySummary,
+  options?: RecoveryOptions
+): Promise<void> {
+  if (isExcluded(id, options)) return
+  const existing = await readMeta(recordingsDir, id)
+  if (!existing || existing.cloudStatus !== 'uploading') return
+  if (isExcluded(id, options)) return
+  await writeMeta(recordingsDir, {
+    ...existing,
+    cloudStatus: 'failed',
+    cloudError: INTERRUPTED_UPLOAD_ERROR
+  })
+  summary.uploadsReset.push({
+    recordingId: id,
+    cloudStatus: 'failed',
+    cloudError: INTERRUPTED_UPLOAD_ERROR,
+    cloudProvider: existing.cloudProvider ?? null
   })
 }
 

@@ -1,6 +1,9 @@
-import { type MeetingSearchPrefs } from '../../shared/search-contract'
-
-export type { MeetingSearchPrefs }
+export interface MeetingSearchPrefs {
+  enabled: boolean
+  indexAfterTranscript: boolean
+  indexAfterSummary: boolean
+  idleCatchUp: boolean
+}
 
 export function defaultMeetingSearchPrefs(): MeetingSearchPrefs {
   return {

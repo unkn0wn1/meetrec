@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { calendarSummary, parseMeta, uploadFlags, type RecordingCalendarLink } from './meta'
+import {
+  calendarSummary,
+  cloudStateView,
+  parseMeta,
+  uploadFlags,
+  type RecordingCalendarLink
+} from './meta'
 
 describe('recording meta', () => {
   it('parses a calendar link and treats a missing link as null', () => {
@@ -63,6 +69,39 @@ describe('recording meta', () => {
     expect(uploadFlags({ microsoft: { files: { summary: 'm-summary' } } })).toEqual({
       hasGoogleDrive: false,
       hasOneDrive: true
+    })
+  })
+
+  it('parses persisted cloud upload status and derives defaults for legacy uploads', () => {
+    const failed = parseMeta(
+      JSON.stringify({
+        id: 'ab',
+        startedAt: '2026-09-23T15:00:00.000Z',
+        cloudStatus: 'failed',
+        cloudError: 'Network error while uploading.',
+        cloudProvider: 'google'
+      })
+    )
+    expect(failed?.cloudStatus).toBe('failed')
+    expect(failed?.cloudError).toBe('Network error while uploading.')
+    expect(failed?.cloudProvider).toBe('google')
+    expect(cloudStateView(failed!)).toEqual({
+      cloudStatus: 'failed',
+      cloudError: 'Network error while uploading.',
+      cloudProvider: 'google'
+    })
+
+    const legacy = parseMeta(
+      JSON.stringify({
+        id: 'cd',
+        startedAt: '2026-09-23T15:00:00.000Z',
+        uploads: { microsoft: { files: { audio: 'item-1' } } }
+      })
+    )
+    expect(cloudStateView(legacy!)).toEqual({
+      cloudStatus: 'uploaded',
+      cloudError: null,
+      cloudProvider: 'microsoft'
     })
   })
 })

@@ -1,28 +1,15 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type {
-  SearchHit,
-  SearchScheduleInput,
-  SearchSnapshot
-} from '../../electron/shared/search-contract'
+import type { SearchHit, SearchSnapshot } from '../../electron/shared/search-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
 import { messageFrom } from '@/lib/errors'
 
 function emptySnapshot(): SearchSnapshot {
   return {
-    prefs: {
-      enabled: false,
-      indexAfterTranscript: true,
-      indexAfterSummary: true,
-      idleCatchUp: false
-    },
-    phase: 'off',
-    modelsReady: false,
-    download: null,
-    index: { running: false, currentId: null },
-    error: null,
-    records: {},
-    runtime: { nodeOk: false, qmdOnPath: false, installed: false, needsDownload: true }
+    phase: 'ready',
+    indexedCount: 0,
+    lastIndexedAt: null,
+    error: null
   }
 }
 
@@ -32,6 +19,7 @@ export const useMeetingSearchStore = defineStore('meeting-search', () => {
   const hits = ref<SearchHit[]>([])
   const queryError = ref<string | null>(null)
   const querying = ref(false)
+  let querySeq = 0
 
   function apply(next: SearchSnapshot): void {
     snapshot.value = next
@@ -56,49 +44,49 @@ export const useMeetingSearchStore = defineStore('meeting-search', () => {
     dialogOpen.value = false
   }
 
-  async function preflight(): Promise<void> {
-    apply(await useMeetrec().search.preflight())
-  }
-
-  async function enable(): Promise<void> {
-    apply(await useMeetrec().search.enable())
-  }
-
-  async function disable(): Promise<void> {
-    apply(await useMeetrec().search.disable())
-  }
-
-  async function setSchedule(input: SearchScheduleInput): Promise<void> {
-    apply(await useMeetrec().search.setSchedule(input))
-  }
-
-  async function indexAll(): Promise<void> {
-    apply(await useMeetrec().search.indexAll())
+  async function sync(): Promise<void> {
+    apply(await useMeetrec().search.sync())
   }
 
   async function rebuild(): Promise<void> {
     apply(await useMeetrec().search.rebuild())
   }
 
-  async function retry(id: string): Promise<void> {
-    apply(await useMeetrec().search.retry(id))
-  }
-
-  async function cancelDownload(): Promise<void> {
-    apply(await useMeetrec().search.cancelDownload())
-  }
-
-  async function runQuery(text: string): Promise<void> {
+  async function runQuery(text: string): Promise<SearchHit[]> {
+    const seq = ++querySeq
+    const trimmed = text.trim()
+    if (!trimmed) {
+      hits.value = []
+      queryError.value = null
+      querying.value = false
+      return []
+    }
     querying.value = true
     queryError.value = null
     try {
-      hits.value = await useMeetrec().search.query(text)
+      const results = await useMeetrec().search.query(trimmed)
+      if (seq === querySeq) {
+        hits.value = results
+      }
+      return results
     } catch (caught) {
-      hits.value = []
-      queryError.value = messageFrom(caught, 'Search failed.')
+      if (seq === querySeq) {
+        hits.value = []
+        queryError.value = messageFrom(caught, 'Search failed.')
+      }
+      return []
     } finally {
-      querying.value = false
+      if (seq === querySeq) {
+        querying.value = false
+      }
     }
+  }
+
+  function clearQuery(): void {
+    querySeq += 1
+    hits.value = []
+    queryError.value = null
+    querying.value = false
   }
 
   return {
@@ -110,14 +98,9 @@ export const useMeetingSearchStore = defineStore('meeting-search', () => {
     refresh,
     openDialog,
     closeDialog,
-    preflight,
-    enable,
-    disable,
-    setSchedule,
-    indexAll,
+    sync,
     rebuild,
-    retry,
-    cancelDownload,
-    runQuery
+    runQuery,
+    clearQuery
   }
 })

@@ -128,7 +128,7 @@ jobs:
             - Windows NSIS and portable builds are signed with Azure Trusted Signing when `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET` are set.
             - The Linux AppImage stays unsigned.
             - Linux and Windows builds include ffmpeg (BtbN LGPL static). `npm run dev` still uses PATH.
-            - Linux is the daily path; Windows capture is experimental; macOS is stubbed.
+            - Linux uses Pulse/PipeWire; Windows uses the signed native WASAPI sidecar (`meetrec-capture.exe`); macOS is stubbed.
             - In-app update installs the signed NSIS setup. Portable users download the new exe. SmartScreen reputation still builds over time.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

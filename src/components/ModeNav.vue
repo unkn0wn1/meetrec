@@ -17,25 +17,13 @@ const calendarTitle = computed(() => {
   return calendarConnected.value ? 'Calendar' : 'Connect a calendar in Settings'
 })
 
-const searchReady = computed(
-  () =>
-    search.snapshot.prefs.enabled &&
-    search.snapshot.modelsReady &&
-    search.snapshot.phase === 'ready'
-)
-const searchDownloading = computed(
-  () => search.snapshot.phase === 'downloading' || search.snapshot.phase === 'installing'
-)
+const searchIndexing = computed(() => search.snapshot.phase === 'indexing')
+const searchDisabled = computed(() => search.snapshot.phase === 'error')
 const searchTitle = computed(() => {
-  if (searchDownloading.value) {
-    const label = search.snapshot.download?.label || 'models'
-    const megabytes = ((search.snapshot.download?.bytes ?? 0) / (1024 * 1024)).toFixed(1)
-    return `Downloading ${label}… ${megabytes} MB. Meeting search in Settings.`
-  }
+  if (searchIndexing.value) return 'Updating meeting search index…'
   if (search.snapshot.phase === 'error' && search.snapshot.error) {
-    return `${search.snapshot.error} Meeting search in Settings.`
+    return `${search.snapshot.error} Rebuild in Settings.`
   }
-  if (!searchReady.value) return 'Turn on Meeting search in Settings'
   return 'Search meetings'
 })
 
@@ -45,7 +33,7 @@ function go(name: 'library' | 'record' | 'calendar' | 'settings'): void {
 }
 
 function openSearch(): void {
-  if (!searchReady.value) return
+  if (searchDisabled.value) return
   search.openDialog()
 }
 </script>
@@ -81,10 +69,10 @@ function openSearch(): void {
         size="icon"
         variant="outline"
         aria-label="Search meetings"
-        :disabled="!searchReady"
+        :disabled="searchDisabled"
         @click="openSearch"
       >
-        <Loader2 v-if="searchDownloading" class="size-4 animate-spin" />
+        <Loader2 v-if="searchIndexing" class="size-4 animate-spin" />
         <Search v-else class="size-4" />
       </Button>
     </span>

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  PERIODIC_UPDATE_CHECK_INTERVAL_MS,
   UpdateService,
   type UpdateAvailableInfo,
   type UpdateClient,
@@ -180,5 +181,103 @@ describe('update service', () => {
     expect(snapshot.message).toBe(
       'Could not check for updates. You can try again when you are online.'
     )
+  })
+})
+
+describe('periodic 12-hour update checks', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('checks every 12 hours and stops cleanly when cleared on quit', async () => {
+    vi.useFakeTimers()
+    const fake = new FakeUpdateClient()
+    fake.behavior = async () => {
+      fake.emit('update-not-available', { version: '0.2.0' })
+    }
+    const service = new UpdateService({
+      packaged: true,
+      portable: false,
+      currentVersion: '0.2.0',
+      isRecording: () => false,
+      client: fake
+    })
+
+    expect(PERIODIC_UPDATE_CHECK_INTERVAL_MS).toBe(12 * 60 * 60 * 1000)
+    const stop = service.startPeriodicChecks()
+
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS - 1)
+    expect(fake.checks).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fake.checks).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS)
+    expect(fake.checks).toBe(2)
+
+    stop()
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS * 2)
+    expect(fake.checks).toBe(2)
+  })
+
+  it('defers periodic check while recording, runs when idle, and never installs during recording', async () => {
+    vi.useFakeTimers()
+    let recording = true
+    const fake = new FakeUpdateClient()
+    fake.behavior = async () => {
+      fake.emit('update-downloaded', { version: '0.3.0' })
+    }
+    const service = new UpdateService({
+      packaged: true,
+      portable: false,
+      currentVersion: '0.2.0',
+      isRecording: () => recording,
+      client: fake
+    })
+
+    const stop = service.startPeriodicChecks()
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS)
+    expect(fake.checks).toBe(0)
+    expect(fake.installs).toEqual([])
+
+    recording = false
+    service.syncRecording()
+    await Promise.resolve()
+    expect(fake.checks).toBe(1)
+    expect(service.snapshot().phase).toBe('ready')
+    expect(fake.installs).toEqual([])
+
+    // Subsequent 12h ticks do not clobber an already downloaded update
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS)
+    expect(fake.checks).toBe(1)
+    expect(service.snapshot().phase).toBe('ready')
+
+    // If a new recording starts, install remains deferred
+    recording = true
+    service.syncRecording()
+    expect(service.requestInstall()).toBe('defer')
+    expect(fake.installs).toEqual([])
+    stop()
+  })
+
+  it('does not schedule periodic timers for unpackaged or portable builds', async () => {
+    vi.useFakeTimers()
+    const { service: devService, created: devCreated } = blockedService({
+      packaged: false,
+      portable: false
+    })
+    const stopDev = devService.startPeriodicChecks()
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS * 2)
+    expect(devCreated.count).toBe(0)
+    stopDev()
+
+    const { service: portableService, created: portableCreated } = blockedService({
+      packaged: true,
+      portable: true
+    })
+    const stopPortable = portableService.startPeriodicChecks()
+    await vi.advanceTimersByTimeAsync(PERIODIC_UPDATE_CHECK_INTERVAL_MS * 2)
+    expect(portableCreated.count).toBe(0)
+    stopPortable()
   })
 })

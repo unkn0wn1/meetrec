@@ -55,7 +55,7 @@ Order of work: record, optionally rename speakers, transcribe, then summarize. *
 
 Left rail: **General**, **Providers**, **Calendars**, **Help**.
 
-- **General** shows the app version, Check for updates, an update status line, and Restart and install when an update is ready and recording is idle. A shell banner stays up while a recording is in progress and an update is ready. General also shows the default destination (local, or an enabled Drive / OneDrive), auto-record for selected meetings, **Stop recording after sustained silence** (off by default, with **Silence threshold** in seconds disabled until checked), **Show recording consent reminder** (on by default), and **Meeting search (local)** (off until the person confirms the download). The confirm step states the about 2 GB download, CPU use, and about 16 GB of RAM. After it is on, General shows index-after-transcript, index-after-summary, and idle catch-up, plus Index all and Rebuild. Rebuild asks first. The markdown export and the models live under userData, outside `recordings/<id>/`.
+- **General** shows the app version, Check for updates, an update status line, and Restart and install when an update is ready and recording is idle. A shell banner stays up while a recording is in progress and an update is ready. General also shows the default destination (local, or an enabled Drive / OneDrive), auto-record for selected meetings, **Stop recording after sustained silence** (off by default, with **Silence threshold** in seconds disabled until checked), **Show recording consent reminder** (on by default), and **Meeting search** — built-in instant local SQLite FTS5 search (`userData/search-index.sqlite`, zero external downloads or setup) showing the indexed meeting count and a **Rebuild search index** button. Library also includes an instant search bar alongside the header search dialog.
 - **Providers** is the Voice and AI cards.
 - **Calendars** is Connect / Disconnect and the upload checkboxes.
 - **Help** shows **"Something not working?"** with **Save diagnostics file** (exports a redacted diagnostics report containing app/OS metadata, redacted settings, and tail of `main.log`, with zero recordings, transcripts, or secrets) and **Show in folder** after saving.
@@ -72,7 +72,6 @@ recordings/<id>/
   session.json       # atomic active-session journal (removed after audio.mp3 + meta.json commit)
   transcript.json    # STT result and diarization segments
   summary.md         # minutes and actions
-  search.json        # optional; pending, indexed, or error after meeting search
 ```
 
 Legacy `audio.wav` files and older flat `*.wav` files migrate to `audio.mp3` in a deduplicated background job that skips the active recording and any folder containing an active `session.json`. A failed legacy encode leaves the WAV, and the recording still lists.

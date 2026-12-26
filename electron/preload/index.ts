@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { CalendarStatus } from '../shared/calendar-contract'
+import type { CloudStatusChangeEvent } from '../shared/cloud-contract'
 import type {
   LibraryJobProgress,
   MeetrecApi,
@@ -55,7 +56,8 @@ const api: MeetrecApi = {
   },
   cloud: {
     setUpload: (input) => ipcRenderer.invoke(IPC.cloudSetUpload, input),
-    upload: (input) => ipcRenderer.invoke(IPC.cloudUpload, input)
+    upload: (input) => ipcRenderer.invoke(IPC.cloudUpload, input),
+    onChanged: (listener) => subscribe<CloudStatusChangeEvent>(IPC.cloudChanged, listener)
   },
   library: {
     list: () => ipcRenderer.invoke(IPC.libraryList),
@@ -106,14 +108,8 @@ const api: MeetrecApi = {
   },
   search: {
     get: () => ipcRenderer.invoke(SEARCH_IPC.get),
-    preflight: () => ipcRenderer.invoke(SEARCH_IPC.preflight),
-    enable: () => ipcRenderer.invoke(SEARCH_IPC.enable),
-    disable: () => ipcRenderer.invoke(SEARCH_IPC.disable),
-    setSchedule: (input) => ipcRenderer.invoke(SEARCH_IPC.setSchedule, input),
-    indexAll: () => ipcRenderer.invoke(SEARCH_IPC.indexAll),
+    sync: () => ipcRenderer.invoke(SEARCH_IPC.sync),
     rebuild: () => ipcRenderer.invoke(SEARCH_IPC.rebuild),
-    retry: (id) => ipcRenderer.invoke(SEARCH_IPC.retry, id),
-    cancelDownload: () => ipcRenderer.invoke(SEARCH_IPC.cancelDownload),
     query: (text) => ipcRenderer.invoke(SEARCH_IPC.query, text),
     onChanged: (listener) => subscribe<SearchSnapshot>(SEARCH_IPC.changed, listener)
   }

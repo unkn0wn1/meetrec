@@ -1,6 +1,8 @@
 import { readJson, shortTokenError } from '../calendar/redact'
+import { memoryChunkSource, type ChunkSource } from './chunk-reader'
 import { CloudHttpError } from './google-drive'
 import { byteRanges, ONEDRIVE_CHUNK_BYTES, ONEDRIVE_QUANTUM_BYTES, type ByteRange } from './ranges'
+import { fetchWithRetry, type CloudRetryOptions } from './retry'
 
 export function uploadSessionUrl(name: string): string {
   return `https://graph.microsoft.com/v1.0/me/drive/special/approot:/${encodeURIComponent(name)}:/createUploadSession`
@@ -20,23 +22,31 @@ export function chunkIsAligned(range: ByteRange, total: number): boolean {
 export async function uploadOneDriveFile(input: {
   accessToken: string
   name: string
-  body: Uint8Array
+  body?: Uint8Array
+  source?: ChunkSource
   fetchImpl?: typeof fetch
+  retry?: CloudRetryOptions
 }): Promise<string> {
   const fetchImpl = input.fetchImpl ?? fetch
-  const started = await fetchImpl(uploadSessionUrl(input.name), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${input.accessToken}`,
-      'Content-Type': 'application/json'
+  const source = input.source ?? memoryChunkSource(input.body ?? new Uint8Array(0))
+  const started = await fetchWithRetry(
+    uploadSessionUrl(input.name),
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        item: {
+          '@microsoft.graph.conflictBehavior': 'replace',
+          name: input.name
+        }
+      })
     },
-    body: JSON.stringify({
-      item: {
-        '@microsoft.graph.conflictBehavior': 'replace',
-        name: input.name
-      }
-    })
-  })
+    fetchImpl,
+    input.retry
+  )
   const payload = await readJson(started)
   if (!started.ok || !payload || typeof payload !== 'object') {
     throw new CloudHttpError(
@@ -48,7 +58,7 @@ export async function uploadOneDriveFile(input: {
   if (typeof uploadUrl !== 'string' || !uploadUrl) {
     throw new Error('OneDrive did not return an upload session.')
   }
-  const finished = await putOneDriveChunks(uploadUrl, input.body, fetchImpl)
+  const finished = await putOneDriveChunks(uploadUrl, source, fetchImpl, input.retry)
   const id =
     finished && typeof finished === 'object' ? (finished as Record<string, unknown>).id : null
   return typeof id === 'string' && id ? id : input.name
@@ -85,25 +95,33 @@ export async function deleteOneDriveItem(input: {
 
 async function putOneDriveChunks(
   uploadUrl: string,
-  body: Uint8Array,
-  fetchImpl: typeof fetch
+  source: ChunkSource,
+  fetchImpl: typeof fetch,
+  retry?: CloudRetryOptions
 ): Promise<unknown> {
-  const ranges = onedriveChunkRanges(body.byteLength)
+  const ranges = onedriveChunkRanges(source.size)
   const slices = ranges.length > 0 ? ranges : [{ start: 0, end: -1 }]
   let last: unknown = null
   for (const range of slices) {
     const slice =
-      range.end >= range.start ? body.subarray(range.start, range.end + 1) : new Uint8Array()
+      range.end >= range.start
+        ? await source.readSlice(range.start, range.end - range.start + 1)
+        : new Uint8Array(0)
     const contentRange =
-      body.byteLength === 0 ? 'bytes 0-0/0' : `bytes ${range.start}-${range.end}/${body.byteLength}`
-    const response = await fetchImpl(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Length': String(slice.byteLength),
-        'Content-Range': contentRange
+      source.size === 0 ? 'bytes 0-0/0' : `bytes ${range.start}-${range.end}/${source.size}`
+    const response = await fetchWithRetry(
+      uploadUrl,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Length': String(slice.byteLength),
+          'Content-Range': contentRange
+        },
+        body: Buffer.from(slice)
       },
-      body: Buffer.from(slice)
-    })
+      fetchImpl,
+      retry
+    )
     if (response.status === 202) continue
     const payload = await readJson(response)
     if (!response.ok) {

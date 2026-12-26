@@ -1,11 +1,19 @@
-import { app, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import type { CalendarService } from '../domains/calendar/service'
 import { uploadRecording } from '../domains/cloud/job'
 import type { DiagnosticsLogger } from '../domains/diagnostics/logger'
 import { readAppSettings } from '../domains/settings/settings-file'
+import type { CloudStatusChangeEvent } from '../shared/cloud-contract'
 import { effectiveDestination } from '../shared/destination'
 import { IPC } from '../shared/ipc-contract'
 import { recordingsDir } from './recording-controller'
+
+export function broadcastCloudStatus(event: CloudStatusChangeEvent): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue
+    window.webContents.send(IPC.cloudChanged, event)
+  }
+}
 
 export function registerCloudIpc(
   calendar: CalendarService,
@@ -35,7 +43,8 @@ export function registerCloudIpc(
       recordingId: record.recordingId,
       provider,
       getAccess: (force = false) => calendar.accessToken(provider, force),
-      getActiveRecordingId
+      getActiveRecordingId,
+      onStatusChange: broadcastCloudStatus
     })
     if (!result.ok) logger?.warn('cloud', `Manual ${provider} upload failed: ${result.message}`)
     return result
@@ -64,11 +73,11 @@ export async function uploadIfEnabled(
     recordingId,
     provider: destination,
     getAccess: (force = false) => calendar.accessToken(destination, force),
-    getActiveRecordingId
+    getActiveRecordingId,
+    onStatusChange: broadcastCloudStatus
   })
   if (!result.ok) {
-    if (logger) logger.warn('cloud', `Auto ${destination} upload failed: ${result.message}`)
-    else console.warn(result.message)
+    logger?.warn('cloud', `Auto ${destination} upload failed: ${result.message}`, { recordingId })
   }
 }
 

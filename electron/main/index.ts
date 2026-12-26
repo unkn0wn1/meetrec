@@ -23,7 +23,7 @@ import {
 } from './app-lifecycle'
 import { attachCalendar } from './calendar-runtime'
 import { showCalendarNotice } from './calendar-prompt'
-import { uploadIfEnabled } from './cloud-ipc'
+import { broadcastCloudStatus, uploadIfEnabled } from './cloud-ipc'
 import { registerDiagnosticsIpc } from './diagnostics-ipc'
 import { IPC, type RecordingLevels, type RecordingRecoveryNotice } from '../shared/ipc-contract'
 import { registerAppIpc, stopRecording, type RecordingHooks } from './ipc'
@@ -273,6 +273,9 @@ app.whenReady().then(() => {
       for (const failure of summary.failed) {
         logger.warn('recovery', `Failed to recover recording ${failure.id}: ${failure.error}`)
       }
+      for (const reset of summary.uploadsReset) {
+        broadcastCloudStatus(reset)
+      }
       if (summary.recovered.length > 0) {
         logger.info('recovery', `Recovered ${summary.recovered.length} interrupted recording(s).`)
         recoveryNotice = {
@@ -295,7 +298,11 @@ app.whenReady().then(() => {
     .finally(() => {
       migration.schedule()
     })
-  cancelUpdateCheck = scheduleLaunchUpdateCheck(mainWindow, () => updater.check())
+  cancelUpdateCheck = scheduleLaunchUpdateCheck(
+    mainWindow,
+    () => updater.check(),
+    () => updater.startPeriodicChecks()
+  )
   const calendar = attachCalendar({
     mainWindow,
     secrets,
@@ -311,15 +318,16 @@ app.whenReady().then(() => {
     logger
   })
   calendarService = calendar.service
-  hooks.afterSaved = async (id) => {
-    await uploadIfEnabled(calendar.service, id, () => controller.recordingId(), logger)
-    void migration.trigger()
-  }
   const search = attachSearch({
     userDataDir: userDataDir(),
     recordingsDir: recordingsDir(),
-    isRecording: () => controller.isActive()
+    onWarn: (message) => logger.warn('search', message)
   })
+  hooks.afterSaved = async (id) => {
+    search.notifyRecording(id)
+    await uploadIfEnabled(calendar.service, id, () => controller.recordingId(), logger)
+    void migration.trigger()
+  }
   hooks.afterTranscript = (id) => search.notifyTranscript(id)
   hooks.afterSummary = (id) => search.notifySummary(id)
   hooks.afterSpeakers = (id) => search.notifySpeakers(id)
@@ -377,6 +385,13 @@ app.on('before-quit', (event) => {
   }
   markAppQuitting()
   destroyAllWindows()
+})
+
+app.on('will-quit', () => {
+  cancelUpdateCheck?.()
+  stopCalendar?.()
+  stopSearch?.()
+  stopMigration?.()
 })
 
 app.on('window-all-closed', () => {

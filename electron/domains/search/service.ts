@@ -1,295 +1,232 @@
-import { unlink } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { isSafeRecordingId } from '../../capture/paths'
-import { readAppSettings, writeAppSettings } from '../settings/settings-file'
-import type { MeetingSearchPrefs } from '../settings/meeting-search-prefs'
-import type { SearchHit, SearchSnapshot, SearchScheduleInput } from '../../shared/search-contract'
-import {
-  catchUpIfDue,
-  indexRecordings,
-  pendingIds,
-  queryMeetings,
-  rebuildMeetings
-} from './index-run'
-import { loadMeetingPrefs, loadSearchRecords, staleMeetingIds } from './meeting-files'
-import { qmdExportPath } from './paths'
-import { spawnCommand } from './qmd-spawn'
-import { SearchQueue, type SearchJob } from './queue'
-import {
-  doctorReady,
-  downloadModels,
-  inspectRuntime,
-  lookupOnPath,
-  NODE_MESSAGE,
-  probeSystemNode,
-  removePartialDownloads,
-  resolveLaunch,
-  stopPoll
-} from './runtime'
-import { emptyRuntime, type SearchDeps, type SearchSession } from './session'
+import type { SearchHit, SearchSnapshot } from '../../shared/search-contract'
+import { loadRecordingSearchDocument } from './document'
+import { FtsSearchIndex } from './fts-index'
 
-export type { NodeProbe, SearchDeps } from './session'
+export const SEARCH_DB_FILE = 'search-index.sqlite'
+
+export interface SearchDeps {
+  userDataDir: string
+  recordingsDir: string
+  now?: () => Date
+  onWarn?: (message: string) => void
+}
 
 export interface SearchService {
   snapshot: () => SearchSnapshot
   start: () => Promise<void>
   stop: () => void
-  preflight: () => Promise<SearchSnapshot>
-  enable: () => Promise<SearchSnapshot>
-  disable: () => Promise<SearchSnapshot>
-  setSchedule: (input: SearchScheduleInput) => Promise<SearchSnapshot>
-  indexAll: () => Promise<SearchSnapshot>
+  sync: () => Promise<SearchSnapshot>
   rebuild: () => Promise<SearchSnapshot>
-  retry: (id: string) => Promise<SearchSnapshot>
-  cancelDownload: () => SearchSnapshot
-  query: (text: string) => Promise<SearchHit[]>
+  query: (text: string, limit?: number) => Promise<SearchHit[]>
+  notifyRecording: (id: string) => void
   notifyTranscript: (id: string) => void
   notifySummary: (id: string) => void
   notifySpeakers: (id: string) => void
+  notifyTitle: (id: string) => void
   notifyDelete: (id: string) => void
   onChange: (listener: (snapshot: SearchSnapshot) => void) => () => void
 }
 
-const QUERY_MAX = 500
-
 export function createSearchService(deps: SearchDeps): SearchService {
   const listeners = new Set<(snapshot: SearchSnapshot) => void>()
-  let catchTimer: ReturnType<typeof setInterval> | null = null
-  const session = {
-    deps,
-    now: deps.now ?? ((): Date => new Date()),
-    run: deps.run ?? spawnCommand,
-    lookup: deps.lookup ?? lookupOnPath,
-    probeNode: (nodePath: string) => probeSystemNode(nodePath, session),
-    prefs: loadMeetingPrefs(deps.userDataDir),
-    phase: 'off',
-    modelsReady: false,
-    download: null,
-    index: { running: false, currentId: null },
-    error: null,
-    records: {},
-    runtime: emptyRuntime(),
-    helpText: '',
-    stdoutBuf: '',
-    cancelled: false,
-    pollTimer: null,
-    emit
-  } as SearchSession
-  if (deps.probeNode) session.probeNode = deps.probeNode
-  session.queue = new SearchQueue({
-    isRecording: deps.isRecording,
-    schedule:
-      deps.schedule ??
-      ((fn, ms) => {
-        const timer = setTimeout(fn, ms)
-        return () => clearTimeout(timer)
-      }),
-    run: (job) => dispatch(job)
-  })
-  session.phase = session.prefs.enabled ? 'needs-runtime' : 'off'
+  const now = deps.now ?? ((): Date => new Date())
+  let index: FtsSearchIndex | null = null
+  let stopped = false
+  let queue: Promise<void> = Promise.resolve()
+  let state: SearchSnapshot = {
+    phase: 'ready',
+    indexedCount: 0,
+    lastIndexedAt: null,
+    error: null
+  }
 
   function emit(): void {
-    const snapshot = current()
-    for (const listener of listeners) listener(snapshot)
+    const snap = { ...state }
+    for (const listener of listeners) listener(snap)
   }
 
-  function current(): SearchSnapshot {
-    return {
-      prefs: { ...session.prefs },
-      phase: session.phase,
-      modelsReady: session.modelsReady,
-      download: session.download ? { ...session.download } : null,
-      index: { ...session.index },
-      error: session.error,
-      records: { ...session.records },
-      runtime: { ...session.runtime }
-    }
-  }
-
-  async function dispatch(job: SearchJob): Promise<void> {
-    if (job.kind === 'pull') {
-      await downloadModels(session)
-      if (session.prefs.enabled && session.modelsReady) {
-        session.queue.enqueueIndexMany(await pendingIds(session))
+  function ensureIndex(): FtsSearchIndex {
+    if (stopped) throw new Error('Search service is stopped.')
+    if (!index) {
+      index = new FtsSearchIndex(join(deps.userDataDir, SEARCH_DB_FILE))
+      const stats = index.stats()
+      state = {
+        ...state,
+        indexedCount: stats.indexedCount,
+        lastIndexedAt: stats.lastIndexedAt
       }
-      return
     }
-    if (job.kind === 'query') {
-      try {
-        job.resolve(await queryMeetings(session, job.text))
-      } catch (caught) {
-        job.reject(caught)
-      }
-      return
-    }
-    if (job.rebuild) {
-      await rebuildMeetings(session)
-      return
-    }
-    await indexRecordings(session, job.ids, job.refresh)
+    return index
   }
 
-  function notify(id: string, allowed: boolean): void {
-    if (!session.prefs.enabled || !allowed || !isSafeRecordingId(id)) return
-    session.queue.enqueueIndex(id)
-  }
-
-  async function savePrefs(next: MeetingSearchPrefs): Promise<void> {
-    const parsed = await readAppSettings(deps.userDataDir)
-    parsed.settings.meetingSearch = next
-    await writeAppSettings(deps.userDataDir, parsed.settings)
-    session.prefs = loadMeetingPrefs(deps.userDataDir)
+  function refreshStats(
+    db: FtsSearchIndex,
+    phase: SearchSnapshot['phase'],
+    error: string | null
+  ): void {
+    const stats = db.stats()
+    state = {
+      phase,
+      indexedCount: stats.indexedCount,
+      lastIndexedAt: stats.lastIndexedAt,
+      error
+    }
     emit()
   }
 
+  function enqueue(work: () => Promise<void>): Promise<void> {
+    const next = queue.then(async () => {
+      if (stopped) return
+      await work()
+    })
+    queue = next.catch(() => undefined)
+    return next
+  }
+
+  async function indexSingle(id: string, force: boolean): Promise<void> {
+    if (stopped || !isSafeRecordingId(id)) return
+    const db = ensureIndex()
+    const doc = await loadRecordingSearchDocument(deps.recordingsDir, id)
+    if (stopped) return
+    if (!doc) {
+      db.deleteRecording(id)
+    } else {
+      db.upsertRecording(doc, { force, nowIso: now().toISOString() })
+    }
+    refreshStats(db, 'ready', null)
+  }
+
+  async function syncAll(rebuild: boolean): Promise<SearchSnapshot> {
+    await enqueue(async () => {
+      try {
+        const db = ensureIndex()
+        state = { ...state, phase: 'indexing', error: null }
+        emit()
+
+        if (rebuild) {
+          db.clear()
+        }
+
+        const diskIds = await listRecordingDirs(deps.recordingsDir)
+        const diskSet = new Set(diskIds)
+        for (const existingId of db.indexedIds()) {
+          if (!diskSet.has(existingId)) {
+            db.deleteRecording(existingId)
+          }
+        }
+
+        const stamp = now().toISOString()
+        for (const id of diskIds) {
+          if (stopped) return
+          const doc = await loadRecordingSearchDocument(deps.recordingsDir, id)
+          if (stopped) return
+          if (!doc) {
+            db.deleteRecording(id)
+            continue
+          }
+          db.upsertRecording(doc, { force: rebuild, nowIso: stamp })
+        }
+
+        refreshStats(db, 'ready', null)
+      } catch (caught) {
+        const message = safeErrorMessage(caught)
+        deps.onWarn?.(`Search index sync failed: ${message}`)
+        state = { ...state, phase: 'error', error: message }
+        emit()
+      }
+    })
+    return { ...state }
+  }
+
+  function notifyUpdate(id: string): void {
+    if (stopped || !isSafeRecordingId(id)) return
+    void enqueue(async () => {
+      try {
+        await indexSingle(id, false)
+      } catch (caught) {
+        const message = safeErrorMessage(caught)
+        deps.onWarn?.(`Failed to index recording ${id}: ${message}`)
+      }
+    })
+  }
+
   return {
-    snapshot: current,
+    snapshot: () => ({ ...state }),
     onChange(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     async start() {
-      session.prefs = loadMeetingPrefs(deps.userDataDir)
-      session.records = await loadSearchRecords(deps.recordingsDir)
-      if (!session.prefs.enabled) {
-        session.phase = 'off'
+      if (stopped) return
+      try {
+        const db = ensureIndex()
+        refreshStats(db, 'ready', null)
+      } catch (caught) {
+        const message = safeErrorMessage(caught)
+        deps.onWarn?.(`Search index failed to open: ${message}`)
+        state = { ...state, phase: 'error', error: message }
         emit()
-      } else {
-        await resume(session)
+        return
       }
-      catchTimer = setInterval(
-        () => {
-          void catchUpIfDue(session)
-        },
-        60 * 60 * 1000
-      )
+      await syncAll(false)
     },
     stop() {
-      if (catchTimer) clearInterval(catchTimer)
-      catchTimer = null
-      stopPoll(session)
-      session.queue.stop()
-    },
-    async preflight() {
-      session.runtime = await inspectRuntime(session)
-      if (!session.runtime.nodeOk && !session.runtime.qmdOnPath) session.error = NODE_MESSAGE
-      emit()
-      return current()
-    },
-    async enable() {
-      session.runtime = await inspectRuntime(session)
-      if (!session.runtime.nodeOk && !session.runtime.qmdOnPath) {
-        session.phase = 'needs-runtime'
-        session.error = NODE_MESSAGE
-        emit()
-        return current()
+      stopped = true
+      if (index) {
+        index.close()
+        index = null
       }
-      await savePrefs({ ...session.prefs, enabled: true })
-      if (!session.runtime.needsDownload) {
-        const launch = await resolveLaunch(session, false)
-        session.modelsReady = launch ? await doctorReady(session, launch) : false
-        session.phase = session.modelsReady ? 'ready' : 'error'
-        session.error = session.modelsReady ? null : (session.error ?? 'Models are not ready.')
-        emit()
-        if (session.modelsReady) session.queue.enqueueIndexMany(await pendingIds(session))
-        return current()
-      }
-      await removePartialDownloads(session)
-      session.phase = 'downloading'
-      session.download = { label: '', bytes: 0, percent: null }
-      session.error = null
-      emit()
-      session.queue.enqueuePull()
-      return current()
     },
-    async disable() {
-      session.cancelled = true
-      await savePrefs({ ...session.prefs, enabled: false })
-      session.queue.clearPending()
-      session.queue.cancelCurrent()
-      session.phase = 'off'
-      session.download = null
-      session.index = { running: false, currentId: null }
-      session.error = null
-      stopPoll(session)
-      emit()
-      return current()
+    sync: () => syncAll(false),
+    rebuild: () => syncAll(true),
+    async query(text, limit) {
+      if (stopped) return []
+      await queue
+      if (stopped) return []
+      const db = ensureIndex()
+      return db.search(text, limit)
     },
-    async setSchedule(input) {
-      await savePrefs({
-        ...session.prefs,
-        indexAfterTranscript: input.indexAfterTranscript,
-        indexAfterSummary: input.indexAfterSummary,
-        idleCatchUp: input.idleCatchUp
-      })
-      return current()
-    },
-    async indexAll() {
-      if (!session.prefs.enabled || !session.modelsReady) return current()
-      session.queue.enqueueIndexMany(await staleMeetingIds(deps.recordingsDir), { refresh: true })
-      return current()
-    },
-    async rebuild() {
-      if (!session.prefs.enabled || !session.modelsReady) return current()
-      session.queue.enqueueIndexMany([], { rebuild: true })
-      return current()
-    },
-    async retry(id) {
-      if (!isSafeRecordingId(id)) throw new Error('Unknown recording.')
-      if (!session.prefs.enabled) return current()
-      session.queue.enqueueIndex(id)
-      return current()
-    },
-    cancelDownload() {
-      if (session.phase !== 'installing' && session.phase !== 'downloading') return current()
-      session.cancelled = true
-      session.queue.cancelCurrent()
-      return current()
-    },
-    query(text) {
-      const trimmed = text.trim().slice(0, QUERY_MAX)
-      if (!trimmed) return Promise.resolve([])
-      if (!session.prefs.enabled || !session.modelsReady || session.phase !== 'ready') {
-        return Promise.reject(new Error('Meeting search is not ready.'))
-      }
-      return session.queue.enqueueQuery(trimmed)
-    },
-    notifyTranscript(id) {
-      notify(id, session.prefs.indexAfterTranscript)
-    },
-    notifySummary(id) {
-      notify(id, session.prefs.indexAfterSummary)
-    },
-    notifySpeakers(id) {
-      notify(id, session.prefs.indexAfterTranscript)
-    },
+    notifyRecording: notifyUpdate,
+    notifyTranscript: notifyUpdate,
+    notifySummary: notifyUpdate,
+    notifySpeakers: notifyUpdate,
+    notifyTitle: notifyUpdate,
     notifyDelete(id) {
-      if (!isSafeRecordingId(id)) return
-      void unlink(qmdExportPath(deps.userDataDir, id)).catch(() => undefined)
-      delete session.records[id]
-      emit()
-      if (!session.prefs.enabled) return
-      session.queue.enqueueIndexMany([], { refresh: true })
+      if (stopped || !isSafeRecordingId(id)) return
+      void enqueue(async () => {
+        try {
+          const db = ensureIndex()
+          db.deleteRecording(id)
+          refreshStats(db, 'ready', null)
+        } catch (caught) {
+          const message = safeErrorMessage(caught)
+          deps.onWarn?.(`Failed to remove recording ${id} from search index: ${message}`)
+        }
+      })
     }
   }
 }
 
-async function resume(session: SearchSession): Promise<void> {
-  const launch = await resolveLaunch(session, false)
-  if (!launch) {
-    session.phase = 'needs-runtime'
-    session.error = NODE_MESSAGE
-    session.emit()
-    return
+async function listRecordingDirs(recordingsDir: string): Promise<string[]> {
+  let entries
+  try {
+    entries = await readdir(recordingsDir, { withFileTypes: true })
+  } catch {
+    return []
   }
-  session.modelsReady = await doctorReady(session, launch)
-  if (!session.modelsReady) {
-    session.phase = 'error'
-    session.error = session.error ?? 'Models are not ready.'
-    session.emit()
-    return
+  const ids: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    if (!isSafeRecordingId(entry.name)) continue
+    ids.push(entry.name)
   }
-  session.phase = 'ready'
-  session.error = null
-  session.emit()
-  session.queue.enqueueIndexMany(await pendingIds(session))
+  return ids
+}
+
+function safeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : 'Search index failed.'
+  return raw.length > 180 ? `${raw.slice(0, 179)}…` : raw
 }

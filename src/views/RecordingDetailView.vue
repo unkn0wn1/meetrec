@@ -40,10 +40,14 @@ watch(
 )
 
 watch(
-  () => [id.value, library.detail?.meta.id, route.query.t] as const,
+  () => [id.value, library.detail?.meta.id, route.query.t, route.query.pane] as const,
   () => {
     const detail = library.detail
     if (!detail || detail.meta.id !== id.value) return
+    if (route.query.pane === 'summary') {
+      pane.value = 'summary'
+      return
+    }
     const ms = seekMsFromQuery(route.query.t)
     if (ms === null) return
     const key = `${id.value}:${String(route.query.t)}`
@@ -117,7 +121,12 @@ const panes = [
         :busy="library.busy"
         @save="library.saveSpeakers(id, $event)"
       />
-      <CloudUploadButton :recording-id="id" />
+      <CloudUploadButton
+        :recording-id="id"
+        :cloud-status="library.detail.meta.cloudStatus"
+        :cloud-error="library.detail.meta.cloudError"
+        :cloud-provider="library.detail.meta.cloudProvider"
+      />
       <DeleteRecordingButton :busy="library.busy" @confirm="onDelete" />
 
       <div

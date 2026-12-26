@@ -21,8 +21,8 @@ meetrec/
       minutes/          # summary markdown
       providers/        # xAI + OpenAI STT/chat, OAuth helpers (main only)
       settings/         # Voice and AI defaults, secret bag, device-code session
-      search/           # optional qmd CLI, transcript export, search.json
-      updater/          # GitHub Releases feed policy and update snapshot
+      search/           # built-in SQLite FTS5 meeting search (node:sqlite)
+      updater/          # GitHub Releases feed policy, 12h periodic checks, update snapshot
   src/                  # renderer (Vue) — electron-vite renderer root
     main.ts
     App.vue

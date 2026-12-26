@@ -2,7 +2,7 @@ import { rename, rm, writeFile } from 'node:fs/promises'
 import { removeSttCheckpoint } from '../providers/stt-checkpoint'
 import { recordingLayout } from '../recording/layout'
 import { mergeSpeakerLabels, type RecordingMeta } from '../recording/meta'
-import { writeMeta } from '../recording/store'
+import { readMeta, writeMeta } from '../recording/store'
 import type { TranscriptDocument } from './parse'
 import { speakersFromDocument } from './parse'
 
@@ -20,10 +20,12 @@ export async function saveTranscript(input: {
     await rm(tmpPath, { force: true }).catch(() => undefined)
     throw error
   }
+  const latest = (await readMeta(input.recordingsDir, input.meta.id)) ?? input.meta
   const next: RecordingMeta = {
-    ...input.meta,
-    speakers: mergeSpeakerLabels(input.meta.speakers, speakersFromDocument(input.document)),
-    durationMs: durationFromDocument(input.document) ?? input.meta.durationMs
+    ...latest,
+    speakers: mergeSpeakerLabels(latest.speakers, speakersFromDocument(input.document)),
+    durationMs: durationFromDocument(input.document) ?? latest.durationMs,
+    paths: { ...latest.paths, transcript: 'transcript.json' }
   }
   await writeMeta(input.recordingsDir, next)
   await removeSttCheckpoint(layout.sttCheckpointPath)
