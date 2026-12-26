@@ -34,6 +34,8 @@ meetrec/
     composables/        # thin wrappers over window.meetrec
     styles/
   scripts/              # guard-file-size, fetch-ffmpeg
+  native/
+    win-capture/        # standalone Rust WASAPI loopback + mic sidecar (meetrec-capture.exe)
   vendor/ffmpeg/        # gitignored BtbN binaries fetched before packaging
   electron-builder.yml  # installer targets (NSIS, portable, AppImage)
   build/                # icon.png, icon.ico, tray-icon.png (+ svg sources)

@@ -3,4 +3,5 @@ out
 dist
 coverage
 recordings
+native/*/target
 package-lock.json

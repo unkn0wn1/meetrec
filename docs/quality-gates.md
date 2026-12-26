@@ -19,14 +19,21 @@ Do not disable hooks or skip gates to land a change. Fix the failure.
 
 ## CI
 
-CI is present. `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. The job uses `ubuntu-latest` and Node 22:
+CI is present. `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`.
 
-1. `npm ci`
-2. `npm run typecheck`
-3. `npm run lint:check`
-4. `npm run format:check`
-5. `npm run guard:file-size`
-6. `npm run test`
+- `check` (`ubuntu-latest`, Node 22 + Rust stable):
+  1. `npm ci`
+  2. `npm run typecheck`
+  3. `npm run lint:check`
+  4. `npm run format:check`
+  5. `npm run guard:file-size`
+  6. `npm run test`
+  7. `cargo test --manifest-path native/win-capture/Cargo.toml`
+- `win-capture` (`windows-latest`, Rust stable):
+  1. `cargo fmt --manifest-path native/win-capture/Cargo.toml -- --check`
+  2. `cargo clippy --manifest-path native/win-capture/Cargo.toml --all-targets -- -D warnings`
+  3. `cargo test --manifest-path native/win-capture/Cargo.toml`
+  4. `cargo build --manifest-path native/win-capture/Cargo.toml --release`
 
 Installer **releases** are tag-only (`.github/workflows/release.yml` on `v*` tags): GitHub runners build AppImage + Windows exe and attach them, plus channel yml files and blockmaps, to a GitHub Release. Tag releases sign Windows through Azure Trusted Signing when `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET` are present. Ad-hoc artifacts without a release: `.github/workflows/package.yml` (`workflow_dispatch`). That workflow does not receive those secrets and stays unsigned. The Linux AppImage stays unsigned. See [packaging.md](packaging.md).
 

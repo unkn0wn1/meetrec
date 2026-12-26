@@ -33,7 +33,7 @@ Fix the failure. Do not disable Husky, raise the file-size limit, or skip typech
 | `format:check`, `lint:check`    | before you call the work done      |
 | CI (Ubuntu, Node 22)            | pull requests and pushes to `main` |
 
-`.github/workflows/ci.yml` runs `npm ci`, typecheck, `lint:check`, `format:check`, `guard:file-size`, and `test`. Tag `v*` runs `.github/workflows/release.yml` (GitHub Release with installers). `.github/workflows/package.yml` is manual ad-hoc artifacts only.
+`.github/workflows/ci.yml` runs `npm ci`, typecheck, `lint:check`, `format:check`, `guard:file-size`, `test`, and `cargo test --manifest-path native/win-capture/Cargo.toml` on Ubuntu, plus a `win-capture` Windows job (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`). Tag `v*` runs `.github/workflows/release.yml` (GitHub Release with installers). `.github/workflows/package.yml` is manual ad-hoc artifacts only.
 
 Direct commits and pushes to `main` are blocked. Override only for an emergency: `ALLOW_MAIN_COMMIT=1` / `ALLOW_MAIN_PUSH=1`.
 
