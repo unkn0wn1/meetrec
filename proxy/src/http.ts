@@ -182,9 +182,10 @@ export function sanitizeSecretString(input: string, secrets: string[]): string {
   return out
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(
-      /\b(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|mr_rt_[A-Za-z0-9_-]{8,})/g,
+      /\b(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|mr_rt_[A-Za-z0-9_-]{8,})/g,
       '[REDACTED]'
     )
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()

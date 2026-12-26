@@ -64,12 +64,22 @@ MEETREC_PROXY_OIDC_CLIENT_SECRET=<google-web-client-secret>
 MEETREC_PROXY_GOOGLE_HD=animalaidunlimited.org
 MEETREC_PROXY_ALLOWED_EMAIL_DOMAINS=animalaidunlimited.org
 
-# Upstream AI providers (keys never leave the proxy host)
+# Upstream AI providers (openai | xai | gemini; keys never leave the proxy host)
 MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER=openai
 MEETREC_PROXY_UPSTREAM_AI_PROVIDER=openai
 MEETREC_PROXY_OPENAI_API_KEY=sk-...
 MEETREC_PROXY_OPENAI_VOICE_MODEL=gpt-4o-transcribe-diarize
 MEETREC_PROXY_OPENAI_AI_MODEL=gpt-4.1-mini
+
+# Or use native Google Gemini for diarized STT and/or summaries (no desktop app changes):
+# MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER=gemini
+# MEETREC_PROXY_UPSTREAM_AI_PROVIDER=gemini
+# MEETREC_PROXY_GEMINI_API_KEY=AIza...
+# MEETREC_PROXY_GEMINI_BASE_URL=https://generativelanguage.googleapis.com
+# MEETREC_PROXY_GEMINI_VOICE_MODEL=gemini-4-neon
+# MEETREC_PROXY_GEMINI_AI_MODEL=gemini-4-neon
+# MEETREC_PROXY_GEMINI_VOICE_MODELS=gemini-transcribe-1,gemini-3.5-flash
+# MEETREC_PROXY_GEMINI_AI_MODELS=gemini-3.5-flash
 
 # Daily safety caps & rate limits
 MEETREC_PROXY_USER_DAILY_STT_MINUTES=240

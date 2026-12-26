@@ -6,9 +6,9 @@ The proxy has **zero runtime npm dependencies** and uses Node 22's built-in `nod
 
 ## Security & Zero-Persistence Guarantees
 
-- **Zero audio or transcript persistence:** Uploaded audio, multipart payloads, transcript responses, and chat prompts/responses are handled strictly in memory and forwarded directly to OpenAI or xAI. Nothing is written to disk, temp files, SQLite, or logs.
+- **Zero audio or transcript persistence:** Uploaded audio, multipart payloads, transcript responses, and chat prompts/responses are handled strictly in memory and forwarded directly to OpenAI, xAI, or Google Gemini. For Gemini uploads larger than 14 MiB that use the temporary resumable Files API, the remote file is unconditionally deleted in a `finally` block right after transcription. Nothing is written to local disk, temp files, SQLite, or logs.
 - **Metadata-only SQLite:** `/var/lib/meetrec-proxy/meetrec-proxy.sqlite` stores only transient OAuth PKCE states, short-lived hashed auth codes, active sessions, SHA-256 hashed rotating refresh tokens, and redacted usage counters (`userId`, `route`, `provider`, `model`, `statusCode`, `latencyMs`, `requestBytes`, `estimatedUnits`).
-- **Server-side upstream keys:** `MEETREC_PROXY_OPENAI_API_KEY`, `MEETREC_PROXY_XAI_API_KEY`, and `MEETREC_PROXY_OIDC_CLIENT_SECRET` never leave the server. Desktop clients receive only short-lived HS256 JWT access tokens and rotating single-use refresh tokens.
+- **Server-side upstream keys:** `MEETREC_PROXY_OPENAI_API_KEY`, `MEETREC_PROXY_XAI_API_KEY`, `MEETREC_PROXY_GEMINI_API_KEY`, and `MEETREC_PROXY_OIDC_CLIENT_SECRET` never leave the server. Gemini requests authenticate exclusively with the `x-goog-api-key` header (never `?key=` query strings). Desktop clients receive only short-lived HS256 JWT access tokens and rotating single-use refresh tokens.
 - **Strict loopback redirect allowlist:** `/oauth/authorize` accepts only `http://127.0.0.1:<port>/callback` (unprivileged port `1024..65535`) for `client_id=meetrec-desktop` with PKCE `S256`.
 
 ---
@@ -83,6 +83,17 @@ sudo chmod 0640 /etc/meetrec-proxy/env
 openssl rand -hex 32   # paste into MEETREC_PROXY_TOKEN_SIGNING_SECRET
 sudo $EDITOR /etc/meetrec-proxy/env
 ```
+
+#### Upstream provider options (`openai`, `xai`, `gemini`)
+
+`MEETREC_PROXY_UPSTREAM_VOICE_PROVIDER` and `MEETREC_PROXY_UPSTREAM_AI_PROVIDER` can be set independently to `openai`, `xai`, or `gemini`:
+
+- **Google Gemini (native diarized STT + chat, zero MeetRec desktop changes):**
+  - `MEETREC_PROXY_GEMINI_API_KEY`: required when voice or AI uses `gemini` (sent via `x-goog-api-key` header only, redacted from logs/errors).
+  - `MEETREC_PROXY_GEMINI_BASE_URL`: defaults to `https://generativelanguage.googleapis.com` (strict `https://`, no userinfo/query/fragment).
+  - `MEETREC_PROXY_GEMINI_VOICE_MODEL` / `MEETREC_PROXY_GEMINI_AI_MODEL`: both default to `gemini-4-neon`.
+  - `MEETREC_PROXY_GEMINI_VOICE_MODELS` / `MEETREC_PROXY_GEMINI_AI_MODELS`: optional CSV allowlists (for example `gemini-transcribe-1,gemini-3.5-flash`).
+  - Voice chunks `<= 14 MiB` are sent inline as base64 (`inlineData`); larger chunks up to the 20–25 MiB cap use Gemini's in-memory resumable Files API and immediately `DELETE` the remote file in a `finally` block.
 
 ### 7. Install and start the `systemd` service
 

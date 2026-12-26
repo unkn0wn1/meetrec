@@ -9,10 +9,11 @@ import {
   requireNonEmpty,
   requireSigningSecret,
   requireUrl,
-  uniqueStrings
+  uniqueStrings,
+  validateSafeModelIds
 } from './config-env.js'
 
-export type UpstreamProvider = 'openai' | 'xai'
+export type UpstreamProvider = 'openai' | 'xai' | 'gemini'
 export type IdpPreset = 'google' | 'entra' | 'oidc'
 
 export interface OidcConfig {
@@ -75,10 +76,13 @@ export const PROXY_VERSION = '0.1.0'
 const GOOGLE_ISSUER = 'https://accounts.google.com'
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com'
 const DEFAULT_XAI_BASE_URL = 'https://api.x.ai'
+const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com'
 const DEFAULT_OPENAI_VOICE_MODEL = 'gpt-4o-transcribe-diarize'
 const DEFAULT_OPENAI_AI_MODEL = 'gpt-4.1-mini'
 const DEFAULT_XAI_VOICE_MODEL = 'grok-voice-transcribe-2.0'
 const DEFAULT_XAI_AI_MODEL = 'grok-4.5'
+const DEFAULT_GEMINI_VOICE_MODEL = 'gemini-4-neon'
+const DEFAULT_GEMINI_AI_MODEL = 'gemini-4-neon'
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ProxyConfig {
   const allowInsecureHttp = parseBool(env.MEETREC_PROXY_ALLOW_INSECURE_HTTP, false)
@@ -170,7 +174,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ProxyConfig {
   }
 
   const diarize =
-    voice.provider === 'xai' || voice.models.some((m) => m.toLowerCase().includes('diarize'))
+    voice.provider === 'xai' ||
+    voice.provider === 'gemini' ||
+    voice.models.some((m) => m.toLowerCase().includes('diarize'))
 
   const capabilities: ProxyCapabilities = {
     diarize,
@@ -306,6 +312,34 @@ function buildUpstreamRole(
       baseUrl,
       primaryModel,
       models: uniqueStrings([primaryModel, ...extra])
+    }
+  }
+
+  if (provider === 'gemini') {
+    const apiKey = requireNonEmpty(env.MEETREC_PROXY_GEMINI_API_KEY, 'MEETREC_PROXY_GEMINI_API_KEY')
+    const baseUrl = requireUrl(
+      env.MEETREC_PROXY_GEMINI_BASE_URL ?? DEFAULT_GEMINI_BASE_URL,
+      'MEETREC_PROXY_GEMINI_BASE_URL',
+      allowInsecureHttp
+    )
+    const primaryModel =
+      role === 'voice'
+        ? (nonEmpty(env.MEETREC_PROXY_GEMINI_VOICE_MODEL) ?? DEFAULT_GEMINI_VOICE_MODEL)
+        : (nonEmpty(env.MEETREC_PROXY_GEMINI_AI_MODEL) ?? DEFAULT_GEMINI_AI_MODEL)
+    const extra = parseCsv(
+      role === 'voice' ? env.MEETREC_PROXY_GEMINI_VOICE_MODELS : env.MEETREC_PROXY_GEMINI_AI_MODELS
+    )
+    const models = uniqueStrings([primaryModel, ...extra])
+    validateSafeModelIds(
+      models,
+      role === 'voice' ? 'MEETREC_PROXY_GEMINI_VOICE_MODEL' : 'MEETREC_PROXY_GEMINI_AI_MODEL'
+    )
+    return {
+      provider,
+      apiKey,
+      baseUrl,
+      primaryModel,
+      models
     }
   }
 

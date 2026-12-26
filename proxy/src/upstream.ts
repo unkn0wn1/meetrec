@@ -1,37 +1,29 @@
-import type { ProxyConfig } from './config.js'
-import { sanitizeSecretString } from './http.js'
+import {
+  CHAT_TIMEOUT_MS,
+  STT_TIMEOUT_MS,
+  collectSecrets,
+  extractDurationSec,
+  mapUpstreamError,
+  safeJsonParse,
+  upstreamNetworkError,
+  type ChatForwardInput,
+  type SttForwardInput,
+  type UpstreamResult
+} from './upstream-common.js'
+import { forwardGeminiTranscription } from './upstream-gemini-stt.js'
+import { forwardGeminiChatCompletion } from './upstream-gemini.js'
 
-const STT_TIMEOUT_MS = 180_000
-const CHAT_TIMEOUT_MS = 120_000
+export { collectSecrets, type ChatForwardInput, type SttForwardInput, type UpstreamResult }
+
 const ALLOWED_OPENAI_RESPONSE_FORMATS = new Set(['diarized_json', 'verbose_json', 'json'])
-
-export interface UpstreamResult {
-  status: number
-  body: unknown
-  durationSec?: number
-}
-
-export interface SttForwardInput {
-  config: ProxyConfig
-  file: Blob
-  fileName: string
-  model: string
-  language?: string
-  responseFormat?: string
-  chunkingStrategy?: string
-  fetchImpl?: typeof fetch
-}
-
-export interface ChatForwardInput {
-  config: ProxyConfig
-  payload: Record<string, unknown>
-  fetchImpl?: typeof fetch
-}
 
 export async function forwardTranscription(input: SttForwardInput): Promise<UpstreamResult> {
   const fetchImpl = input.fetchImpl ?? fetch
   const secrets = collectSecrets(input.config)
 
+  if (input.config.voice.provider === 'gemini') {
+    return await forwardGeminiTranscription(input, fetchImpl, secrets)
+  }
   if (input.config.voice.provider === 'xai') {
     return await forwardXaiTranscription(input, fetchImpl, secrets)
   }
@@ -54,6 +46,9 @@ async function forwardOpenAiTranscription(
   }
   if (input.language?.trim()) {
     form.append('language', input.language.trim())
+  }
+  if (input.prompt?.trim()) {
+    form.append('prompt', input.prompt.trim())
   }
   form.append('file', input.file, sanitizeFileName(input.fileName))
 
@@ -183,6 +178,10 @@ export async function forwardChatCompletion(input: ChatForwardInput): Promise<Up
   const fetchImpl = input.fetchImpl ?? fetch
   const secrets = collectSecrets(input.config)
 
+  if (input.config.ai.provider === 'gemini') {
+    return await forwardGeminiChatCompletion(input, fetchImpl, secrets)
+  }
+
   let response: Response
   try {
     response = await fetchImpl(`${input.config.ai.baseUrl}/v1/chat/completions`, {
@@ -228,98 +227,4 @@ function resolveOpenAiResponseFormat(model: string, requested?: string): string 
 function sanitizeFileName(name: string): string {
   const cleaned = name.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64)
   return cleaned || 'audio.mp3'
-}
-
-function collectSecrets(config: ProxyConfig): string[] {
-  return [
-    config.voice.apiKey,
-    config.ai.apiKey,
-    config.oidc.clientSecret,
-    config.tokenSigningSecret
-  ]
-}
-
-function mapUpstreamError(status: number, rawBody: string, secrets: string[]): UpstreamResult {
-  if (status === 401 || status === 403) {
-    return {
-      status: 502,
-      body: {
-        error: {
-          message:
-            'Upstream AI provider authentication failed. Contact your organization administrator.',
-          type: 'api_error'
-        }
-      }
-    }
-  }
-
-  if (status >= 500) {
-    return {
-      status: 502,
-      body: {
-        error: {
-          message: `Upstream AI provider returned an error (HTTP ${status}).`,
-          type: 'api_error'
-        }
-      }
-    }
-  }
-
-  const extracted = extractJsonErrorMessage(rawBody) ?? `Upstream request failed (HTTP ${status}).`
-  const safeMessage =
-    sanitizeSecretString(extracted, secrets) || `Upstream request failed (${status}).`
-  return {
-    status,
-    body: {
-      error: {
-        message: safeMessage,
-        type: status === 429 ? 'rate_limit_error' : 'invalid_request_error'
-      }
-    }
-  }
-}
-
-function upstreamNetworkError(err: unknown): UpstreamResult {
-  const isTimeout =
-    err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
-  return {
-    status: isTimeout ? 504 : 502,
-    body: {
-      error: {
-        message: isTimeout
-          ? 'Upstream AI provider request timed out.'
-          : 'Unable to reach upstream AI provider.',
-        type: 'api_error'
-      }
-    }
-  }
-}
-
-function safeJsonParse(raw: string): unknown | null {
-  try {
-    return JSON.parse(raw) as unknown
-  } catch {
-    return null
-  }
-}
-
-function extractJsonErrorMessage(raw: string): string | null {
-  const parsed = safeJsonParse(raw)
-  if (!parsed || typeof parsed !== 'object') return null
-  const rec = parsed as Record<string, unknown>
-  if (typeof rec.error === 'string') return rec.error
-  if (rec.error && typeof rec.error === 'object') {
-    const nested = (rec.error as Record<string, unknown>).message
-    if (typeof nested === 'string') return nested
-  }
-  if (typeof rec.message === 'string') return rec.message
-  return null
-}
-
-function extractDurationSec(payload: unknown): number | undefined {
-  if (!payload || typeof payload !== 'object') return undefined
-  const duration = (payload as Record<string, unknown>).duration
-  return typeof duration === 'number' && Number.isFinite(duration) && duration > 0
-    ? duration
-    : undefined
 }
