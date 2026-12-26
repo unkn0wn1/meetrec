@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { AudioChannels } from '../../shared/capture-contract'
 import { SESSION_JOURNAL_FILE } from './layout'
 
 export const SESSION_JOURNAL_TMP_FILE = 'session.json.tmp'
@@ -14,6 +15,7 @@ export interface SessionJournal {
   lastSeenAt: string
   segmentDir: string
   format: SessionJournalFormat
+  audioChannels?: AudioChannels | null
   pid: number | null
   status: SessionJournalStatus
 }
@@ -67,12 +69,19 @@ export function parseSessionJournal(raw: string): SessionJournal | null {
     typeof record.pid === 'number' && Number.isInteger(record.pid) && record.pid > 0
       ? record.pid
       : null
+  const audioChannels =
+    record.audioChannels === 'dual-track' ||
+    record.audioChannels === 'mix' ||
+    record.audioChannels === 'mic-only'
+      ? record.audioChannels
+      : undefined
   return {
     recordingId: record.recordingId,
     startedAt: record.startedAt,
     lastSeenAt,
     segmentDir: record.segmentDir,
     format: 'mp3-segments',
+    ...(audioChannels ? { audioChannels } : {}),
     pid,
     status
   }

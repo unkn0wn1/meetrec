@@ -10,7 +10,7 @@ import {
   type SttCheckpointFingerprint
 } from './stt-checkpoint'
 import { STT_BITRATE, runSttFfmpeg } from './stt-prepare'
-import { stitchSttPieces, type SttPiece, type SttPieceAt } from './stt-stitch'
+import { stitchSttPieces, type SttPiece, type SttPieceAt, type SttTrackChannel } from './stt-stitch'
 
 /** Max upload size per STT request (20 MB, safely below OpenAI's 25 MB limit). */
 export const STT_UPLOAD_MAX_BYTES = 20_000_000
@@ -142,6 +142,7 @@ export async function splitPreparedMp3(
     durationSec?: number | null
     maxChunkSec?: number
     overlapSec?: number
+    filePrefix?: string
   }
 ): Promise<SttSplitResult> {
   const resolveFfmpeg = options?.resolveFfmpeg ?? (() => resolveFfmpegBinary())
@@ -179,8 +180,9 @@ export async function splitPreparedMp3(
   })
 
   const chunks: SttChunkFile[] = []
+  const prefix = options?.filePrefix ? `${options.filePrefix}-` : ''
   for (const win of windows) {
-    const fileName = `chunk-${String(win.index).padStart(3, '0')}.mp3`
+    const fileName = `${prefix}chunk-${String(win.index).padStart(3, '0')}.mp3`
     const chunkPath = join(dir, fileName)
     const sliceDuration = Math.max(0.05, roundSec(win.endSec - win.startSec))
     await runFfmpeg(ffmpeg, sttChunkSliceArgs(preparedPath, chunkPath, win.startSec, sliceDuration))
@@ -203,7 +205,13 @@ export async function splitPreparedMp3(
 }
 
 export async function transcribeChunks(input: {
-  chunks: Array<Pick<SttChunkFile, 'path' | 'fileName' | 'offsetSec'> & { overlapSec?: number }>
+  chunks: Array<
+    Pick<SttChunkFile, 'path' | 'fileName' | 'offsetSec'> & {
+      overlapSec?: number
+      channel?: SttTrackChannel
+      fixedSpeakerLabel?: string
+    }
+  >
   model: string
   createdAt: string
   timelineEndSec: number
@@ -251,7 +259,9 @@ export async function transcribeChunks(input: {
     pieces.push({
       ...entry.piece,
       offsetSec: chunk.offsetSec,
-      overlapSec: chunk.overlapSec ?? entry.overlapMs / 1000
+      overlapSec: chunk.overlapSec ?? entry.overlapMs / 1000,
+      ...(chunk.channel ? { channel: chunk.channel } : {}),
+      ...(chunk.fixedSpeakerLabel ? { fixedSpeakerLabel: chunk.fixedSpeakerLabel } : {})
     })
   }
 

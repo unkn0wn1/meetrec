@@ -44,7 +44,8 @@ function makeStatus(live: 'unknown' | 'ok' | 'bad', configured = true): Settings
     destination: 'local',
     autoRecord: false,
     silenceAutoStop: false,
-    silenceAutoStopSeconds: 120
+    silenceAutoStopSeconds: 120,
+    capture: { micId: null, renderId: null }
   }
 }
 

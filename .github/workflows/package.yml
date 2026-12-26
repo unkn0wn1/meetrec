@@ -19,6 +19,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Install Rust toolchain (Windows WASAPI sidecar)
+        if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo (Windows WASAPI sidecar)
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/win-capture -> target
       - run: npm ci
       - name: Linux AppImage
         if: runner.os == 'Linux'

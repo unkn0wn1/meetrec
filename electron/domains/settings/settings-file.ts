@@ -16,6 +16,11 @@ import {
 } from '../providers/ids'
 import { coerceModel } from '../providers/registry'
 import {
+  defaultCaptureDevicePrefs,
+  parseCaptureDevicePrefs,
+  type CaptureDevicePrefs
+} from './capture-prefs'
+import {
   defaultMeetingSearchPrefs,
   parseMeetingSearchPrefs,
   type MeetingSearchPrefs
@@ -45,6 +50,7 @@ export interface AppSettings {
   autoRecord: boolean
   silenceAutoStop: boolean
   silenceAutoStopSeconds: number
+  capture: CaptureDevicePrefs
   meetingSearch: MeetingSearchPrefs
 }
 
@@ -63,6 +69,7 @@ export function defaultAppSettings(): AppSettings {
     autoRecord: false,
     silenceAutoStop: false,
     silenceAutoStopSeconds: SILENCE_AUTO_STOP_SECONDS_DEFAULT,
+    capture: defaultCaptureDevicePrefs(),
     meetingSearch: defaultMeetingSearchPrefs()
   }
 }
@@ -103,6 +110,7 @@ export function parseAppSettings(raw: string): ParsedAppSettings {
   const record = parsed as Record<string, unknown>
   const hasBoth = 'voiceProviderId' in record && 'aiProviderId' in record
   const modelCache = parseModelCache(record.modelCache)
+  const capture = parseCaptureDevicePrefs(record.capture)
   const meeting = parseMeetingSearchPrefs(record.meetingSearch)
   if (!hasBoth) {
     const provider = isProviderId(record.provider) ? record.provider : DEFAULT_PROVIDER
@@ -117,6 +125,7 @@ export function parseAppSettings(raw: string): ParsedAppSettings {
         autoRecord: general.autoRecord,
         silenceAutoStop: general.silenceAutoStop,
         silenceAutoStopSeconds: general.silenceAutoStopSeconds,
+        capture: capture.prefs,
         meetingSearch: meeting.prefs
       },
       legacy: true
@@ -132,10 +141,12 @@ export function parseAppSettings(raw: string): ParsedAppSettings {
     autoRecord: general.autoRecord,
     silenceAutoStop: general.silenceAutoStop,
     silenceAutoStopSeconds: general.silenceAutoStopSeconds,
+    capture: capture.prefs,
     meetingSearch: meeting.prefs
   }
   const legacy =
     general.legacy ||
+    capture.legacy ||
     meeting.legacy ||
     record.voiceProviderId !== settings.voiceProviderId ||
     record.aiProviderId !== settings.aiProviderId ||
@@ -203,6 +214,14 @@ export function readSilenceAutoStop(userDataDir: string): {
     return { enabled: settings.silenceAutoStop, seconds: settings.silenceAutoStopSeconds }
   } catch {
     return { enabled: false, seconds: SILENCE_AUTO_STOP_SECONDS_DEFAULT }
+  }
+}
+
+export function readCaptureDevicePrefs(userDataDir: string): CaptureDevicePrefs {
+  try {
+    return parseAppSettings(readFileSync(settingsFilePath(userDataDir), 'utf8')).settings.capture
+  } catch {
+    return defaultCaptureDevicePrefs()
   }
 }
 

@@ -42,7 +42,9 @@ describe('Linux segmented MP3 ffmpegArgs', () => {
       48000
     )
     expect(args).not.toContain('-filter_complex')
-    expect(args[args.indexOf('-af') + 1]).toBe(SILENCE_DETECT_FILTER)
+    const af = args[args.indexOf('-af') + 1]
+    expect(af).toContain('ametadata@mic=mode=print')
+    expect(af).toContain(SILENCE_DETECT_FILTER)
     expect(args[args.indexOf('-c:a') + 1]).toBe('libmp3lame')
     expect(args[args.indexOf('-b:a') + 1]).toBe('96k')
     expect(args[args.lastIndexOf('-ac') + 1]).toBe('1')

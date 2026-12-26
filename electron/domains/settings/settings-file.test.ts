@@ -293,4 +293,34 @@ describe('app settings', () => {
     expect(broken.legacy).toBe(true)
     expect(broken.settings.meetingSearch.enabled).toBe(false)
   })
+
+  it('persists capture device IDs (null = system default) and normalizes invalid entries', () => {
+    const missing = parseAppSettings(
+      JSON.stringify({
+        voiceProviderId: 'openai',
+        aiProviderId: 'xai-key',
+        models: defaultAppSettings().models
+      })
+    )
+    expect(missing.legacy).toBe(false)
+    expect(missing.settings.capture).toEqual({ micId: null, renderId: null })
+
+    const chosen = parseAppSettings(
+      JSON.stringify({
+        ...defaultAppSettings(),
+        capture: { micId: '{mic-1}', renderId: '{render-1}' }
+      })
+    )
+    expect(chosen.legacy).toBe(false)
+    expect(chosen.settings.capture).toEqual({ micId: '{mic-1}', renderId: '{render-1}' })
+
+    const broken = parseAppSettings(
+      JSON.stringify({
+        ...defaultAppSettings(),
+        capture: { micId: '   ', renderId: 123 }
+      })
+    )
+    expect(broken.legacy).toBe(true)
+    expect(broken.settings.capture).toEqual({ micId: null, renderId: null })
+  })
 })

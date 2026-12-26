@@ -80,25 +80,27 @@ describe('mid-meeting capture exit monitoring', () => {
   })
 
   it('notifies on unexpected mid-meeting ffmpeg exit on Windows', async () => {
-    const child = fakeChildProcess()
+    const sidecar = fakeChildProcess()
+    sidecar.stdout = new PassThrough()
+    const ffmpeg = fakeChildProcess()
     const capture = new WindowsCapture({
+      resolveSidecar: async () => 'C:\\meetrec-capture.exe',
       resolveFfmpeg: async () => 'C:\\ffmpeg.exe',
-      runText: async (_cmd, args) => {
-        if (args.includes('-devices')) return ' D dshow DirectShow capture\n'
-        return '[dshow @ 0] DirectShow audio devices\n[dshow @ 0]  "Microphone (USB)" (audio)\n'
-      },
-      spawnProcess: (() => child) as unknown as typeof import('node:child_process').spawn,
+      spawnProcess: ((cmd: string) =>
+        cmd.includes('meetrec-capture')
+          ? sidecar
+          : ffmpeg) as unknown as typeof import('node:child_process').spawn,
       startGraceMs: 10
     })
 
     const events: CaptureExitEvent[] = []
     await capture.start({
-      outPath: 'C:\\temp\\meetrec-test.wav',
+      outPath: 'C:\\temp\\meetrec-test.mp3',
       onUnexpectedExit: (event) => events.push(event)
     })
 
-    child.stderr.write('Audio device disconnected\n')
-    child.emit('exit', 1, null)
+    ffmpeg.stderr.write('Audio device disconnected\n')
+    ffmpeg.emit('exit', 1, null)
 
     expect(events).toHaveLength(1)
     expect(events[0]?.reason).toContain('Audio device disconnected')

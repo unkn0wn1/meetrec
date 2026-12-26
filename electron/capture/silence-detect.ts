@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { access, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { CaptureSilenceEvent } from './types'
+import type { CaptureLevelsEvent, CaptureSilenceEvent } from './types'
 
 export const DEFAULT_SEGMENT_TIME_SEC = 10
 export const LIVE_MP3_BITRATE = '96k'
@@ -10,6 +10,9 @@ export const SILENCE_DETECT_FILTER = 'silencedetect=n=-45dB:d=2'
 const SILENCE_START_RE = /silence_start:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/
 const SILENCE_END_RE =
   /silence_end:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s*\|\s*silence_duration:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?))?/
+const AMETADATA_TAG_RE = /\[ametadata@(mic|sys)\s+@/
+const AMETADATA_RMS_RE = /lavfi\.astats\.Overall\.RMS_level=(-inf|-?\d+(?:\.\d+)?)/
+const AMETADATA_TIME_RE = /pts_time:(\d+(?:\.\d+)?)/
 const SEGMENT_FILE_RE = /^seg-\d+\.mp3$/
 const MAX_STDERR_LINES = 40
 
@@ -44,29 +47,82 @@ export function parseSilenceDetectLine(line: string): CaptureSilenceEvent | null
   return null
 }
 
+/**
+ * Parse an `[ametadata@mic ...]` or `[ametadata@sys ...]` line from ffmpeg's `astats` filter.
+ * Converts dBFS RMS (`-inf` or negative dB) into normalized linear amplitude in `[0, 1]`.
+ */
+export function parseAstatsMetadataLine(
+  line: string
+):
+  | { channel: 'mic' | 'sys'; kind: 'rms'; rms: number }
+  | { channel: 'mic' | 'sys'; kind: 'time'; sec: number }
+  | null {
+  const tag = AMETADATA_TAG_RE.exec(line)
+  if (!tag) return null
+  const channel = tag[1] as 'mic' | 'sys'
+  const rmsMatch = AMETADATA_RMS_RE.exec(line)
+  if (rmsMatch) {
+    const raw = rmsMatch[1]
+    if (raw === '-inf') return { channel, kind: 'rms', rms: 0 }
+    const db = Number(raw)
+    if (!Number.isFinite(db)) return null
+    const linear = Math.min(1, Math.max(0, 10 ** (db / 20)))
+    return { channel, kind: 'rms', rms: linear }
+  }
+  const timeMatch = AMETADATA_TIME_RE.exec(line)
+  if (timeMatch) {
+    const sec = Number(timeMatch[1])
+    if (!Number.isFinite(sec)) return null
+    return { channel, kind: 'time', sec: Math.max(0, sec) }
+  }
+  return null
+}
+
 export interface StderrMonitor {
   push(chunk: Buffer | string): void
   readTail(): string
 }
 
 /**
- * Consume ffmpeg stderr chunks, emit live silencedetect callbacks, and retain
- * a bounded tail of non-silencedetect lines for startup or crash diagnostics.
+ * Consume ffmpeg stderr chunks, emit live silencedetect + astats level callbacks,
+ * and retain a bounded tail of diagnostic lines for startup or crash reporting.
  */
 export function createStderrMonitor(
-  onSilenceEvent?: (event: CaptureSilenceEvent) => void
+  onSilenceEvent?: (event: CaptureSilenceEvent) => void,
+  onLevels?: (event: CaptureLevelsEvent) => void
 ): StderrMonitor {
   const lines: string[] = []
   let remainder = ''
+  let micRms = 0
+  let sysRms = 0
+  let writtenSec = 0
 
   const handleLine = (raw: string): void => {
     const trimmed = raw.trim()
     if (!trimmed) return
-    const event = parseSilenceDetectLine(trimmed)
-    if (event) {
-      onSilenceEvent?.(event)
+    const silence = parseSilenceDetectLine(trimmed)
+    if (silence) {
+      onSilenceEvent?.(silence)
       return
     }
+    const astats = parseAstatsMetadataLine(trimmed)
+    if (astats) {
+      if (astats.kind === 'time') {
+        writtenSec = Math.max(writtenSec, astats.sec)
+      } else {
+        if (astats.channel === 'mic') micRms = astats.rms
+        else sysRms = astats.rms
+        onLevels?.({
+          micRms,
+          sysRms,
+          micPeak: micRms,
+          sysPeak: sysRms,
+          writtenSec
+        })
+      }
+      return
+    }
+    if (AMETADATA_TAG_RE.test(trimmed)) return
     lines.push(trimmed)
     if (lines.length > MAX_STDERR_LINES) lines.shift()
   }
@@ -83,7 +139,7 @@ export function createStderrMonitor(
     readTail(): string {
       const tail = [...lines]
       const pending = remainder.trim()
-      if (pending && !parseSilenceDetectLine(pending)) {
+      if (pending && !parseSilenceDetectLine(pending) && !AMETADATA_TAG_RE.test(pending)) {
         tail.push(pending)
       }
       return tail.join('\n')

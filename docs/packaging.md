@@ -22,7 +22,7 @@ Each script runs `npm run build` first (typecheck, then electron-vite).
 
 `package.json` sets `desktopName` to `meetrec.desktop`, and the Linux target sets `syncDesktopName`. That keeps the desktop file name and the window class the same, so a desktop environment can match the running app.
 
-`dist:win` is the Windows contract. Run it on Windows or on `windows-latest`. A Linux machine needs Wine before NSIS can finish; a Wine miss on a Linux host does not mean the config is wrong.
+`dist:win` builds the native Rust Windows WASAPI sidecar (`native/win-capture/target/release/meetrec-capture.exe` via `npm run build:win-capture`), fetches Windows ffmpeg, builds Electron, and bundles the sidecar into `resources/capture/meetrec-capture.exe`. Run it on Windows or on `windows-latest`. A Linux machine needs Wine before NSIS can finish; a Wine miss on a Linux host does not mean the config is wrong.
 
 If AppImage fails with a FUSE error (`fuse: device not found`, or a mount error), rerun:
 
@@ -70,7 +70,7 @@ electron-builder picks up `build/icon.png` / `build/icon.ico` from the default `
 
 ## Windows signing
 
-Tag releases sign the Windows NSIS installer and the portable exe with Azure Trusted Signing. electron-builder 26 reads `win.azureSignOptions` (not `win.sign.type`).
+Tag releases sign the Windows NSIS installer, the portable exe, and `resources/capture/meetrec-capture.exe` (via `scripts/after-pack.mjs`) with Azure Trusted Signing. electron-builder 26 reads `win.azureSignOptions` (not `win.sign.type`).
 
 | Key                      | Value                                                         |
 | ------------------------ | ------------------------------------------------------------- |

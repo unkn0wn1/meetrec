@@ -1,3 +1,5 @@
+import type { AudioChannels } from '../../shared/capture-contract'
+
 export interface Speaker {
   id: string
   label: string
@@ -37,6 +39,7 @@ export interface RecordingMeta {
   speakers: Speaker[]
   topic: string | null
   captureMode: 'mix' | 'mic-only' | null
+  audioChannels?: AudioChannels | null
   note: string | null
   title: string | null
   calendar: RecordingCalendarLink | null
@@ -55,6 +58,7 @@ export function emptyMeta(input: {
   endedAt?: string | null
   durationMs?: number
   captureMode?: RecordingMeta['captureMode']
+  audioChannels?: AudioChannels | null
   note?: string | null
   title?: string | null
   calendar?: RecordingCalendarLink | null
@@ -67,6 +71,7 @@ export function emptyMeta(input: {
     speakers: [],
     topic: null,
     captureMode: input.captureMode ?? null,
+    ...(input.audioChannels ? { audioChannels: input.audioChannels } : {}),
     note: input.note ?? null,
     title: input.title ?? null,
     calendar: input.calendar ?? null,
@@ -167,6 +172,9 @@ export function parseMeta(raw: string): RecordingMeta | null {
     topic: typeof record.topic === 'string' && record.topic.trim() ? record.topic : null,
     captureMode:
       record.captureMode === 'mix' || record.captureMode === 'mic-only' ? record.captureMode : null,
+    ...(parseAudioChannels(record.audioChannels)
+      ? { audioChannels: parseAudioChannels(record.audioChannels) }
+      : {}),
     note: typeof record.note === 'string' ? record.note : null,
     title: typeof record.title === 'string' && record.title.trim() ? record.title : null,
     calendar: parseCalendarLink(record.calendar),
@@ -239,6 +247,11 @@ function parseAttendee(value: unknown): { name: string; email: string | null }[]
   if (typeof record.name !== 'string') return []
   const email = typeof record.email === 'string' && record.email.trim() ? record.email.trim() : null
   return [{ name: record.name, email }]
+}
+
+function parseAudioChannels(value: unknown): AudioChannels | null {
+  if (value === 'dual-track' || value === 'mix' || value === 'mic-only') return value
+  return null
 }
 
 function parseSpeaker(value: unknown): Speaker[] {
