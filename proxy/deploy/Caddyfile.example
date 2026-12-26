@@ -1,0 +1,23 @@
+# MeetRec Organization AI Proxy — Caddyfile Example
+# Place in /etc/caddy/Caddyfile (automatic Let's Encrypt HTTPS).
+
+meetrec-ai.animalaidunlimited.org {
+    # Allow 20 MB audio chunks plus multipart framing overhead
+    request_body {
+        max_size 30MB
+    }
+
+    reverse_proxy 127.0.0.1:8787 {
+        flush_interval -1
+        header_up Host {host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+
+        transport http {
+            dial_timeout 30s
+            response_header_timeout 240s
+            read_timeout 240s
+            write_timeout 240s
+        }
+    }
+}

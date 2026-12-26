@@ -12,7 +12,9 @@ export default tseslint.config(
       'dist/**',
       'coverage/**',
       'recordings/**',
-      'native/**/target/**'
+      'native/**/target/**',
+      'proxy/node_modules/**',
+      'proxy/dist/**'
     ]
   },
   js.configs.recommended,

@@ -8,7 +8,7 @@ import { join, relative } from 'node:path'
 
 const ROOT = new URL('..', import.meta.url).pathname
 const LIMIT = 400
-const ROOTS = ['electron', 'src', 'scripts']
+const ROOTS = ['electron', 'src', 'scripts', 'proxy']
 const EXTENSIONS = new Set(['.ts', '.vue', '.mjs', '.js'])
 
 const offenders = []

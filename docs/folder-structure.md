@@ -36,6 +36,9 @@ meetrec/
   scripts/              # guard-file-size, fetch-ffmpeg
   native/
     win-capture/        # standalone Rust WASAPI loopback + mic sidecar (meetrec-capture.exe)
+  proxy/                # self-hostable zero-persistence org AI proxy (Node 22 + systemd)
+    src/                # OIDC broker, HS256 JWT / rotating refresh tokens, SQLite quotas, OpenAI/xAI relay
+    deploy/             # systemd unit, env.example, nginx & Caddy configs, Proxmox LXC guide
   vendor/ffmpeg/        # gitignored BtbN binaries fetched before packaging
   electron-builder.yml  # installer targets (NSIS, portable, AppImage)
   build/                # icon.png, icon.ico, tray-icon.png (+ svg sources)

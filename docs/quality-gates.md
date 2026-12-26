@@ -6,7 +6,8 @@
 2. `npm run lint:check` — ESLint flat config (Vue + TypeScript). `npm run lint` auto-fixes.
 3. `npm run format:check` — Prettier. `npm run format` writes.
 4. `npm run test` — Vitest. Pure helpers only (paths, duration, Pulse parse, Windows device lists, session status, folder layout, WAV migration, transcript segments, minutes markdown, provider selection, settings migration, provider registry, role probes, xAI device-code parsing, secret-bag codec, ffmpeg binary resolution, meeting-search export, qmd argv, hit parsing). No Electron window required.
-5. `npm run guard:file-size` — fail if a source file under `electron/`, `src/`, or `scripts/` exceeds 400 lines.
+5. `npm run guard:file-size` — fail if a source file under `electron/`, `src/`, `scripts/`, or `proxy/` exceeds 400 lines.
+6. `npm --prefix proxy run typecheck && npm --prefix proxy run build && npm --prefix proxy test` — strict TypeScript check, ESM build, and Vitest unit + HTTP integration suite for the self-hostable org AI proxy.
 
 ## Hooks
 
@@ -28,7 +29,8 @@ CI is present. `.github/workflows/ci.yml` runs on pull requests and on pushes to
   4. `npm run format:check`
   5. `npm run guard:file-size`
   6. `npm run test`
-  7. `cargo test --manifest-path native/win-capture/Cargo.toml`
+  7. `npm --prefix proxy ci && npm --prefix proxy run typecheck && npm --prefix proxy run build && npm --prefix proxy test`
+  8. `cargo test --manifest-path native/win-capture/Cargo.toml`
 - `win-capture` (`windows-latest`, Rust stable):
   1. `cargo fmt --manifest-path native/win-capture/Cargo.toml -- --check`
   2. `cargo clippy --manifest-path native/win-capture/Cargo.toml --all-targets -- -D warnings`

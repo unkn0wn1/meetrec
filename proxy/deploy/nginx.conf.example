@@ -1,0 +1,47 @@
+# MeetRec Organization AI Proxy — nginx Reverse Proxy Example
+# Place in /etc/nginx/sites-available/meetrec-proxy and symlink into sites-enabled.
+# Obtain TLS certs with certbot (`certbot --nginx -d meetrec-ai.animalaidunlimited.org`).
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name meetrec-ai.animalaidunlimited.org;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name meetrec-ai.animalaidunlimited.org;
+
+    ssl_certificate     /etc/letsencrypt/live/meetrec-ai.animalaidunlimited.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/meetrec-ai.animalaidunlimited.org/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+
+    # Allow 20 MB audio chunks plus multipart framing overhead
+    client_max_body_size 30m;
+
+    # Never buffer uploaded audio to nginx temp files on disk
+    proxy_request_buffering off;
+    proxy_buffering off;
+
+    # Allow generous timeouts for 20-minute diarized STT chunks
+    proxy_connect_timeout 30s;
+    proxy_send_timeout    240s;
+    proxy_read_timeout    240s;
+    send_timeout          240s;
+
+    # Do not log query strings (which may carry OAuth codes/states during callback)
+    access_log /var/log/nginx/meetrec-proxy.access.log combined;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection        "";
+    }
+}

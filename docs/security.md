@@ -57,6 +57,14 @@ Google Drive upload uses the first connected Google account whose token includes
 
 While Google’s consent screen is in Testing, refresh tokens expire after about 7 days. This app does not submit that screen for verification.
 
+## Organization AI Proxy (`proxy/`)
+
+The optional self-hostable organization proxy runs directly on Node 22 + `systemd` (Proxmox LXC first-class) with zero runtime npm dependencies:
+
+- **Zero audio/transcript persistence:** Audio uploads, transcript responses, and chat prompts/responses stay strictly in memory (bounded by `MAX_STT_BODY_BYTES` / `MAX_CHAT_BODY_BYTES`) and are never written to disk, temp files, SQLite, or logs.
+- **Server-side upstream credentials:** `OPENAI_API_KEY`, `XAI_API_KEY`, and `OIDC_CLIENT_SECRET` stay strictly on the proxy host. Desktop clients receive only short-lived HS256 JWT access tokens and single-use rotating refresh tokens (stored as SHA-256 hashes in SQLite with replay family revocation).
+- **Brokered OAuth 2.0 + PKCE (S256):** `/oauth/authorize` accepts only `client_id=meetrec-desktop` and canonical `http://127.0.0.1:<port>/callback` redirect URIs. Callback verifies IdP ID token signatures via JWKS, `nonce`, `email_verified === true`, and configured domain (`ALLOWED_EMAIL_DOMAINS`, `GOOGLE_HD`), tenant (`ALLOWED_TENANT_ID`), or email allowlists (fail-closed).
+
 ## Consent
 
 - A Recording indicator stays visible while capture is active.
