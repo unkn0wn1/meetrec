@@ -25,7 +25,7 @@ const blocks = computed(() => (props.summary ? parseMarkdownBlocks(props.summary
 </script>
 
 <template>
-  <section class="flex flex-col">
+  <section class="flex min-w-0 flex-col">
     <SummaryActionBar
       :recording-id="recordingId"
       :summary="summary"

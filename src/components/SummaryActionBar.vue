@@ -84,6 +84,12 @@ async function showInFolder(): Promise<void> {
   }
 }
 
+const actionButtonClass =
+  'h-7.5 shrink-0 gap-1 whitespace-nowrap rounded-md border-transparent bg-transparent px-1.5 text-xs font-medium text-foreground/90 hover:border-cyan-400/40 hover:bg-white/10 hover:text-foreground'
+
+const reserveLabelClass =
+  'inline-grid justify-items-start after:invisible after:pointer-events-none after:col-start-1 after:row-start-1 after:h-0 after:overflow-hidden after:select-none after:content-[attr(data-reserve)]'
+
 onUnmounted(() => {
   if (summaryTimer !== null) clearTimeout(summaryTimer)
   if (transcriptTimer !== null) clearTimeout(transcriptTimer)
@@ -91,9 +97,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="sticky top-0 z-10 mb-4 flex flex-col gap-1">
+  <div class="sticky top-0 z-10 mb-4 flex min-w-0 flex-col gap-1">
     <div
-      class="flex h-10 flex-wrap items-center gap-1 rounded-lg border border-white/10 bg-[#171c33]/95 px-1.5 backdrop-blur-md"
+      class="flex min-h-10 flex-wrap items-center gap-1 rounded-lg border border-white/10 bg-[#171c33]/95 px-1.5 py-1 backdrop-blur-md"
       role="toolbar"
       aria-label="Summary actions"
     >
@@ -101,37 +107,49 @@ onUnmounted(() => {
         type="button"
         variant="ghost"
         size="sm"
-        class="h-8 gap-1.5 px-2.5 text-xs"
+        :class="actionButtonClass"
         :disabled="!summary"
         @click="copySummary"
       >
-        <Check v-if="copiedSummary" class="size-3.5 text-emerald-400" aria-hidden="true" />
-        <Copy v-else class="size-3.5" aria-hidden="true" />
-        <span>{{ copiedSummary ? 'Copied' : 'Copy summary' }}</span>
+        <Check v-if="copiedSummary" class="size-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+        <Copy v-else class="size-3.5 shrink-0" aria-hidden="true" />
+        <span :class="reserveLabelClass" data-reserve="Copy summary">
+          <span class="col-start-1 row-start-1">{{
+            copiedSummary ? 'Copied' : 'Copy summary'
+          }}</span>
+        </span>
       </Button>
 
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        class="h-8 gap-1.5 px-2.5 text-xs"
+        :class="actionButtonClass"
         :disabled="!transcript"
         @click="copyTranscript"
       >
-        <Check v-if="copiedTranscript" class="size-3.5 text-emerald-400" aria-hidden="true" />
-        <FileText v-else class="size-3.5" aria-hidden="true" />
-        <span>{{ copiedTranscript ? 'Copied' : 'Copy transcript' }}</span>
+        <Check
+          v-if="copiedTranscript"
+          class="size-3.5 shrink-0 text-emerald-400"
+          aria-hidden="true"
+        />
+        <FileText v-else class="size-3.5 shrink-0" aria-hidden="true" />
+        <span :class="reserveLabelClass" data-reserve="Copy transcript">
+          <span class="col-start-1 row-start-1">{{
+            copiedTranscript ? 'Copied' : 'Copy transcript'
+          }}</span>
+        </span>
       </Button>
 
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        class="h-8 gap-1.5 px-2.5 text-xs"
+        :class="actionButtonClass"
         :disabled="!summary || exporting"
         @click="saveAsFile"
       >
-        <FileDown class="size-3.5" aria-hidden="true" />
+        <FileDown class="size-3.5 shrink-0" aria-hidden="true" />
         <span>Save as file</span>
       </Button>
 
@@ -139,10 +157,10 @@ onUnmounted(() => {
         type="button"
         variant="ghost"
         size="sm"
-        class="h-8 gap-1.5 px-2.5 text-xs"
+        :class="actionButtonClass"
         @click="showInFolder"
       >
-        <FolderOpen class="size-3.5" aria-hidden="true" />
+        <FolderOpen class="size-3.5 shrink-0" aria-hidden="true" />
         <span>Show in folder</span>
       </Button>
     </div>
