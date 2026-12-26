@@ -171,21 +171,15 @@ export class ProxySettingsController {
 
         await this.deps.secrets.writeProxyOAuth(tokens)
         if (!this.isAttemptActive(attemptId)) {
-          if (this.latestConnectAttempt === attemptId) {
-            await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
-          }
+          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
           return
         }
 
         const latest = await input.loadSettings()
         if (!this.isAttemptActive(attemptId)) {
-          if (this.latestConnectAttempt === attemptId) {
-            await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
-          }
+          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
           return
         }
-        const previousVoice = latest.voiceProviderId
-        const previousAi = latest.aiProviderId
         const fetchedAt = new Date(this.deps.now()).toISOString()
         let updated: AppSettings = {
           ...latest,
@@ -202,15 +196,16 @@ export class ProxySettingsController {
         updated = { ...updated, voiceProviderId: 'org-proxy', aiProviderId: 'org-proxy' }
         await input.saveSettings(updated)
 
-        if (!this.isAttemptActive(attemptId) && this.latestConnectAttempt === attemptId) {
+        if (!this.isAttemptActive(attemptId)) {
           await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
           const current = await input.loadSettings().catch(() => null)
-          if (current && this.latestConnectAttempt === attemptId) {
+          if (current) {
             await input
               .saveSettings({
                 ...current,
-                voiceProviderId: previousVoice,
-                aiProviderId: previousAi
+                proxy: latest.proxy,
+                voiceProviderId: latest.voiceProviderId,
+                aiProviderId: latest.aiProviderId
               })
               .catch(() => undefined)
           }

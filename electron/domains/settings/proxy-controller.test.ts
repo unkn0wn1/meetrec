@@ -113,6 +113,60 @@ function createVirtualProxyHarness() {
   return { fetchImpl, openExternal }
 }
 
+function createPausedCommitHarness(
+  pausePoint: 'writeProxyOAuth' | 'saveSettings',
+  wrapFetch?: (baseFetch: typeof fetch) => typeof fetch
+) {
+  const { fetchImpl, openExternal } = createVirtualProxyHarness()
+  const dir = tempDir()
+  const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
+  const controller = new ProxySettingsController({
+    secrets,
+    env: () => ({}),
+    now: () => 1_700_000_000_000,
+    isPackaged: () => true,
+    fetchImpl: wrapFetch ? wrapFetch(fetchImpl) : fetchImpl,
+    openExternal
+  })
+  let persisted: AppSettings = {
+    ...defaultAppSettings(),
+    voiceProviderId: 'openai',
+    aiProviderId: 'openai'
+  }
+  const pauseEntered = deferred<void>()
+  const pauseRelease = deferred<void>()
+  let pausedOnce = false
+
+  if (pausePoint === 'writeProxyOAuth') {
+    const origWrite = secrets.writeProxyOAuth.bind(secrets)
+    secrets.writeProxyOAuth = async (tokens) => {
+      if (!pausedOnce) {
+        pausedOnce = true
+        pauseEntered.resolve()
+        await pauseRelease.promise
+      }
+      return origWrite(tokens)
+    }
+  }
+  const saveSettings = async (next: AppSettings): Promise<void> => {
+    if (pausePoint === 'saveSettings' && !pausedOnce) {
+      pausedOnce = true
+      pauseEntered.resolve()
+      await pauseRelease.promise
+    }
+    persisted = next
+  }
+  return {
+    secrets,
+    controller,
+    pauseEntered,
+    pauseRelease,
+    loadSettings: async () => persisted,
+    saveSettings,
+    getPersisted: () => persisted
+  }
+}
+
 describe('ProxySettingsController serialized persist, cancel race & sign-out fallback', () => {
   it('clears tokens and leaves defaults untouched if cancelConnect fires while writeProxyOAuth is in flight', async () => {
     const { fetchImpl, openExternal } = createVirtualProxyHarness()
@@ -209,76 +263,72 @@ describe('ProxySettingsController serialized persist, cancel race & sign-out fal
   it.each(['writeProxyOAuth', 'saveSettings'] as const)(
     'serializes commits so cancelling org-a during %s and connecting org-b always ends with org-b tokens and baseUrl',
     async (pausePoint) => {
-      const { fetchImpl, openExternal } = createVirtualProxyHarness()
-      const dir = tempDir()
-      const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
-      const controller = new ProxySettingsController({
-        secrets,
-        env: () => ({}),
-        now: () => 1_700_000_000_000,
-        isPackaged: () => true,
-        fetchImpl,
-        openExternal
-      })
-
-      let persisted: AppSettings = {
-        ...defaultAppSettings(),
-        voiceProviderId: 'openai',
-        aiProviderId: 'openai'
-      }
-      const pauseEntered = deferred<void>()
-      const pauseRelease = deferred<void>()
-      let pausedOnce = false
-
-      if (pausePoint === 'writeProxyOAuth') {
-        const origWrite = secrets.writeProxyOAuth.bind(secrets)
-        secrets.writeProxyOAuth = async (tokens) => {
-          if (!pausedOnce) {
-            pausedOnce = true
-            pauseEntered.resolve()
-            await pauseRelease.promise
-          }
-          return origWrite(tokens)
-        }
-      }
-
-      const saveSettings = async (next: AppSettings): Promise<void> => {
-        if (pausePoint === 'saveSettings' && !pausedOnce) {
-          pausedOnce = true
-          pauseEntered.resolve()
-          await pauseRelease.promise
-        }
-        persisted = next
-      }
-
-      const attemptA = controller.connect({
+      const h = createPausedCommitHarness(pausePoint)
+      const attemptA = h.controller.connect({
         proxyUrl: ORG_A,
         managed: null,
-        loadSettings: async () => persisted,
-        saveSettings
+        loadSettings: h.loadSettings,
+        saveSettings: h.saveSettings
       })
-      await pauseEntered.promise
+      await h.pauseEntered.promise
 
-      // Cancel org-a while it holds the persist lock, then launch org-b.
-      controller.cancelConnect()
-      const attemptB = controller.connect({
+      h.controller.cancelConnect()
+      const attemptB = h.controller.connect({
         proxyUrl: ORG_B,
         managed: null,
-        loadSettings: async () => persisted,
-        saveSettings
+        loadSettings: h.loadSettings,
+        saveSettings: h.saveSettings
       })
 
-      // Release org-a; org-b runs right after it on the serialized persist queue.
-      pauseRelease.resolve()
+      h.pauseRelease.resolve()
       await Promise.all([attemptA, attemptB])
 
-      const finalTokens = await secrets.readProxyOAuth()
+      const finalTokens = await h.secrets.readProxyOAuth()
       expect(finalTokens?.accessToken).toMatch(/^jwt-org-b-/)
       expect(finalTokens?.refreshToken).toMatch(/^rt-org-b-/)
       expect(finalTokens?.accountEmail).toBe('staff@org-b.example.com')
-      expect(persisted.proxy?.baseUrl).toBe(ORG_B)
-      expect(persisted.voiceProviderId).toBe('org-proxy')
-      expect(persisted.aiProviderId).toBe('org-proxy')
+      expect(h.getPersisted().proxy?.baseUrl).toBe(ORG_B)
+      expect(h.getPersisted().voiceProviderId).toBe('org-proxy')
+      expect(h.getPersisted().aiProviderId).toBe('org-proxy')
+    }
+  )
+
+  it.each(['writeProxyOAuth', 'saveSettings'] as const)(
+    'always rolls back org-a during %s even when org-b starts and fails before persist',
+    async (pausePoint) => {
+      const h = createPausedCommitHarness(
+        pausePoint,
+        (baseFetch) =>
+          (async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (String(input).startsWith(ORG_B)) return new Response('unavailable', { status: 503 })
+            return baseFetch(input, init)
+          }) as typeof fetch
+      )
+      const attemptA = h.controller.connect({
+        proxyUrl: ORG_A,
+        managed: null,
+        loadSettings: h.loadSettings,
+        saveSettings: h.saveSettings
+      })
+      await h.pauseEntered.promise
+
+      h.controller.cancelConnect()
+      await expect(
+        h.controller.connect({
+          proxyUrl: ORG_B,
+          managed: null,
+          loadSettings: h.loadSettings,
+          saveSettings: h.saveSettings
+        })
+      ).rejects.toThrow(/503/)
+
+      h.pauseRelease.resolve()
+      await attemptA
+
+      expect(await h.secrets.readProxyOAuth()).toBeNull()
+      expect(h.getPersisted().proxy).toBeNull()
+      expect(h.getPersisted().voiceProviderId).toBe('openai')
+      expect(h.getPersisted().aiProviderId).toBe('openai')
     }
   )
 
