@@ -2,6 +2,11 @@
 # Place in /etc/nginx/sites-available/meetrec-proxy and symlink into sites-enabled.
 # Obtain TLS certs with certbot (`certbot --nginx -d meetrec-ai.animalaidunlimited.org`).
 
+# Omit query strings ($args) so /oauth/callback?code=...&state=... is never logged.
+log_format meetrec_no_query
+    '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+    '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+
 server {
     listen 80;
     listen [::]:80;
@@ -32,8 +37,8 @@ server {
     proxy_read_timeout    240s;
     send_timeout          240s;
 
-    # Do not log query strings (which may carry OAuth codes/states during callback)
-    access_log /var/log/nginx/meetrec-proxy.access.log combined;
+    # Do not log query strings (which carry OAuth codes/states during callback)
+    access_log /var/log/nginx/meetrec-proxy.access.log meetrec_no_query;
 
     location / {
         proxy_pass http://127.0.0.1:8787;

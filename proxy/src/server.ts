@@ -1,8 +1,15 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { DEFAULT_MAX_PENDING_AUTH_REQUESTS } from './auth.js'
 import type { ProxyConfig } from './config.js'
 import { OidcClient } from './oidc.js'
-import { defaultLogger, type LoggerFn } from './quota.js'
+import {
+  DEFAULT_MAX_IN_FLIGHT_PER_USER,
+  QuotaCoordinator,
+  defaultLogger,
+  type LoggerFn
+} from './quota.js'
+import { IpRateLimiter } from './rate-limit.js'
 import { routeRequest } from './routes.js'
 import { ProxyStore } from './store.js'
 
@@ -11,6 +18,9 @@ export interface ProxyServerOptions {
   fetchImpl?: typeof fetch
   logger?: LoggerFn
   now?: () => number
+  maxInFlightPerUser?: number
+  authorizeRateLimitPerMin?: number
+  maxPendingAuthRequests?: number
 }
 
 export interface ProxyServerInstance {
@@ -26,6 +36,13 @@ export function createProxyServer(options: ProxyServerOptions): ProxyServerInsta
   const now = options.now ?? (() => Date.now())
   const logger = options.logger ?? defaultLogger
   const store = new ProxyStore(config.dataDir)
+  const quota = new QuotaCoordinator(
+    store,
+    config,
+    options.maxInFlightPerUser ?? DEFAULT_MAX_IN_FLIGHT_PER_USER
+  )
+  const authorizeRateLimiter = new IpRateLimiter(options.authorizeRateLimitPerMin ?? 20, 60_000)
+  const maxPendingAuthRequests = options.maxPendingAuthRequests ?? DEFAULT_MAX_PENDING_AUTH_REQUESTS
   const oidc = new OidcClient({
     config: config.oidc,
     publicBaseUrl: config.publicBaseUrl,
@@ -38,6 +55,9 @@ export function createProxyServer(options: ProxyServerOptions): ProxyServerInsta
       config,
       store,
       oidc,
+      quota,
+      authorizeRateLimiter,
+      maxPendingAuthRequests,
       logger,
       now,
       fetchImpl: options.fetchImpl

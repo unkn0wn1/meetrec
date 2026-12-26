@@ -51,6 +51,18 @@ export class ProxyStore {
       )
   }
 
+  saveAuthRequestIfUnderCap(row: AuthRequestRow, nowMs: number, maxPending: number): boolean {
+    return this.inTransaction(() => {
+      this.db.prepare('DELETE FROM auth_requests WHERE expires_at <= ?').run(nowMs)
+      const countRow = this.db.prepare('SELECT COUNT(*) AS total FROM auth_requests').get()
+      if (Number(countRow?.total ?? 0) >= maxPending) {
+        return false
+      }
+      this.saveAuthRequest(row)
+      return true
+    })
+  }
+
   consumeAuthRequest(idpState: string, nowMs: number): AuthRequestRow | null {
     const raw = this.db
       .prepare(

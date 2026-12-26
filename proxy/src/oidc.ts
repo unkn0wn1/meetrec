@@ -2,6 +2,7 @@ import type { OidcConfig } from './config.js'
 import {
   SUPPORTED_JWS_ALGS,
   authorizeOidcIdentity,
+  discoveryIssuerMatches,
   parseJsonB64Url,
   pickJwk,
   validateStandardClaims,
@@ -13,6 +14,8 @@ import {
 export {
   OidcAccessDeniedError,
   authorizeOidcIdentity,
+  discoveryIssuerMatches,
+  isEmailVerifiedClaim,
   type VerifiedOidcIdentity
 } from './oidc-verify.js'
 
@@ -75,6 +78,10 @@ export class OidcClient {
       typeof raw.jwks_uri !== 'string'
     ) {
       throw new Error('OIDC discovery document is missing required endpoints')
+    }
+
+    if (!discoveryIssuerMatches(raw.issuer, this.config)) {
+      throw new Error('OIDC discovery issuer mismatch')
     }
 
     const doc: OidcDiscoveryDocument = {
@@ -149,8 +156,13 @@ export class OidcClient {
     const claims = await this.verifyIdToken(idToken, discovery, input.expectedNonce)
     let mergedClaims = claims
 
+    const hasEmailVerificationClaim =
+      typeof claims.email_verified === 'boolean' ||
+      (this.config.preset === 'entra' &&
+        (typeof claims.xms_edov === 'boolean' || typeof claims.xms_edov === 'number'))
+
     if (
-      (typeof claims.email !== 'string' || typeof claims.email_verified !== 'boolean') &&
+      (typeof claims.email !== 'string' || !hasEmailVerificationClaim) &&
       discovery.userinfo_endpoint &&
       idpAccessToken
     ) {
@@ -162,6 +174,9 @@ export class OidcClient {
         }
         if (claims.email_verified === undefined && userinfo.email_verified !== undefined) {
           mergedClaims.email_verified = userinfo.email_verified
+        }
+        if (claims.xms_edov === undefined && userinfo.xms_edov !== undefined) {
+          mergedClaims.xms_edov = userinfo.xms_edov
         }
         if (claims.name === undefined && userinfo.name !== undefined) {
           mergedClaims.name = userinfo.name

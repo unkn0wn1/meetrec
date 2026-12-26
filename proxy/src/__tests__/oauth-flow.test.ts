@@ -14,9 +14,10 @@ afterEach(async () => {
 })
 
 describe('strict redirect_uri allowlist', () => {
-  it('accepts only canonical http://127.0.0.1:<port>/callback', () => {
+  it('accepts only canonical http://127.0.0.1:<port>/callback with unprivileged ports 1024..65535', () => {
+    expect(validateLoopbackRedirectUri('http://127.0.0.1:1024/callback')).toBe(true)
     expect(validateLoopbackRedirectUri('http://127.0.0.1:43210/callback')).toBe(true)
-    expect(validateLoopbackRedirectUri('http://127.0.0.1:8080/callback')).toBe(true)
+    expect(validateLoopbackRedirectUri('http://127.0.0.1:65535/callback')).toBe(true)
   })
 
   it.each([
@@ -26,6 +27,10 @@ describe('strict redirect_uri allowlist', () => {
     'http://127.0.0.2:8080/callback',
     'http://[::1]:8080/callback',
     'http://127.0.0.1/callback',
+    'http://127.0.0.1:22/callback',
+    'http://127.0.0.1:80/callback',
+    'http://127.0.0.1:443/callback',
+    'http://127.0.0.1:1023/callback',
     'http://127.0.0.1:8080/other',
     'http://127.0.0.1:8080/callback/extra',
     'http://127.0.0.1:8080/callback?foo=bar',

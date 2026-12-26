@@ -8,11 +8,13 @@ import {
 } from './auth.js'
 import type { ProxyConfig } from './config.js'
 import { extractBearerToken, sendJson, sendOpenAiError } from './http.js'
+import type { QuotaCoordinator } from './quota.js'
 import { handleChatCompletions, handleTranscriptions } from './routes-v1.js'
 import type { ProxyStore } from './store.js'
 import { verifyAccessToken, type AccessTokenClaims } from './tokens.js'
 
 export interface RouteDeps extends AuthDeps {
+  quota: QuotaCoordinator
   fetchImpl?: typeof fetch
 }
 

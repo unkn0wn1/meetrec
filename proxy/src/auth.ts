@@ -3,12 +3,14 @@ import type { ProxyConfig } from './config.js'
 import { sendOAuthError, sendRedirect } from './http.js'
 import { OidcAccessDeniedError, type OidcClient } from './oidc.js'
 import type { LoggerFn } from './quota.js'
+import { extractClientIp, type IpRateLimiter } from './rate-limit.js'
 import type { ProxyStore } from './store.js'
 import { isValidCodeChallenge, randomToken, sha256Base64Url, sha256Hex } from './tokens.js'
 
 export { handleOAuthRevoke, handleOAuthToken } from './auth-token.js'
 
 export const DESKTOP_CLIENT_ID = 'meetrec-desktop'
+export const DEFAULT_MAX_PENDING_AUTH_REQUESTS = 1000
 const AUTH_REQUEST_TTL_MS = 5 * 60 * 1000
 const AUTH_CODE_TTL_MS = 60 * 1000
 
@@ -18,6 +20,8 @@ export interface AuthDeps {
   oidc: OidcClient
   logger: LoggerFn
   now: () => number
+  authorizeRateLimiter: IpRateLimiter
+  maxPendingAuthRequests: number
 }
 
 /**
@@ -37,7 +41,7 @@ export function validateLoopbackRedirectUri(raw: string): boolean {
   if (parsed.username !== '' || parsed.password !== '') return false
   if (!/^\d{1,5}$/.test(parsed.port)) return false
   const port = Number(parsed.port)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return false
   if (parsed.pathname !== '/callback') return false
   if (parsed.search !== '' || parsed.hash !== '') return false
   return raw === `http://127.0.0.1:${port}/callback`
@@ -51,6 +55,28 @@ export async function handleOAuthAuthorize(
 ): Promise<void> {
   if (req.method !== 'GET') {
     sendOAuthError(res, 405, 'invalid_request', 'Method not allowed.')
+    return
+  }
+
+  const nowMs = deps.now()
+  const clientIp = extractClientIp(req)
+  const rateLimit = deps.authorizeRateLimiter.consume(clientIp, nowMs)
+  if (!rateLimit.allowed) {
+    deps.logger({
+      ts: new Date(nowMs).toISOString(),
+      level: 'warn',
+      event: 'oauth_authorize_rate_limited',
+      route: '/oauth/authorize',
+      statusCode: 429,
+      reason: 'ip_rate_limit'
+    })
+    sendOAuthError(
+      res,
+      429,
+      'temporarily_unavailable',
+      'Too many authorization attempts. Please try again shortly.',
+      { 'Retry-After': String(rateLimit.retryAfterSec ?? 60) }
+    )
     return
   }
 
@@ -87,7 +113,6 @@ export async function handleOAuthAuthorize(
     return
   }
 
-  const nowMs = deps.now()
   deps.store.pruneExpired(nowMs)
 
   const idpState = randomToken(32)
@@ -95,15 +120,37 @@ export async function handleOAuthAuthorize(
   const idpCodeVerifier = randomToken(32)
   const idpCodeChallenge = sha256Base64Url(idpCodeVerifier)
 
-  deps.store.saveAuthRequest({
-    idpState,
-    idpNonce,
-    idpCodeVerifier,
-    clientRedirectUri: redirectUri,
-    clientState,
-    clientCodeChallenge: codeChallenge,
-    expiresAt: nowMs + AUTH_REQUEST_TTL_MS
-  })
+  const saved = deps.store.saveAuthRequestIfUnderCap(
+    {
+      idpState,
+      idpNonce,
+      idpCodeVerifier,
+      clientRedirectUri: redirectUri,
+      clientState,
+      clientCodeChallenge: codeChallenge,
+      expiresAt: nowMs + AUTH_REQUEST_TTL_MS
+    },
+    nowMs,
+    deps.maxPendingAuthRequests
+  )
+  if (!saved) {
+    deps.logger({
+      ts: new Date(nowMs).toISOString(),
+      level: 'warn',
+      event: 'oauth_authorize_capacity_exceeded',
+      route: '/oauth/authorize',
+      statusCode: 429,
+      reason: 'auth_requests_cap'
+    })
+    sendOAuthError(
+      res,
+      429,
+      'temporarily_unavailable',
+      'Too many pending authorization requests. Please try again shortly.',
+      { 'Retry-After': '60' }
+    )
+    return
+  }
 
   try {
     const idpUrl = await deps.oidc.buildAuthorizationUrl({

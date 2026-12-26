@@ -59,7 +59,8 @@ export function sendOAuthError(
   res: ServerResponse,
   statusCode: number,
   error: string,
-  description: string
+  description: string,
+  extraHeaders?: Record<string, string>
 ): void {
   sendJson(
     res,
@@ -70,7 +71,8 @@ export function sendOAuthError(
     },
     {
       'Cache-Control': 'no-store',
-      Pragma: 'no-cache'
+      Pragma: 'no-cache',
+      ...extraHeaders
     }
   )
 }

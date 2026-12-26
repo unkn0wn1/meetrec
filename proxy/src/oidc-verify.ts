@@ -111,6 +111,23 @@ export function validateStandardClaims(
   }
 }
 
+export function isEmailVerifiedClaim(claims: Record<string, unknown>, config: OidcConfig): boolean {
+  if (claims.email_verified === true) return true
+  if (config.preset === 'entra' && (claims.xms_edov === true || claims.xms_edov === 1)) {
+    return true
+  }
+  return false
+}
+
+export function discoveryIssuerMatches(discoveredIssuer: string, config: OidcConfig): boolean {
+  const expected = config.issuer.replace(/\/+$/, '')
+  const candidate =
+    config.allowedTenantId && discoveredIssuer.includes('{tenantid}')
+      ? discoveredIssuer.replaceAll('{tenantid}', config.allowedTenantId)
+      : discoveredIssuer
+  return candidate.replace(/\/+$/, '') === expected
+}
+
 export function authorizeOidcIdentity(
   claims: Record<string, unknown>,
   config: OidcConfig
@@ -128,7 +145,7 @@ export function authorizeOidcIdentity(
   }
   const domain = rawEmail.slice(atIndex + 1)
 
-  if (claims.email_verified !== true) {
+  if (!isEmailVerifiedClaim(claims, config)) {
     throw new OidcAccessDeniedError(
       'email_not_verified',
       'Email address must be verified by the identity provider.'

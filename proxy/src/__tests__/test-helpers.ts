@@ -127,6 +127,9 @@ export async function startTestProxy(options?: {
   idpClaims?: Record<string, unknown>
   upstreamHandler?: (url: string, init?: RequestInit) => Promise<Response>
   now?: () => number
+  maxInFlightPerUser?: number
+  authorizeRateLimitPerMin?: number
+  maxPendingAuthRequests?: number
 }): Promise<{
   instance: ProxyServerInstance
   baseUrl: string
@@ -150,7 +153,10 @@ export async function startTestProxy(options?: {
     config,
     fetchImpl,
     logger: (rec) => logs.push(rec),
-    now: options?.now
+    now: options?.now,
+    maxInFlightPerUser: options?.maxInFlightPerUser,
+    authorizeRateLimitPerMin: options?.authorizeRateLimitPerMin,
+    maxPendingAuthRequests: options?.maxPendingAuthRequests
   })
   const { baseUrl } = await instance.start()
   return { instance, baseUrl, idp, logs }

@@ -8,8 +8,8 @@ The proxy has **zero runtime npm dependencies** and uses Node 22's built-in `nod
 
 - **Zero audio or transcript persistence:** Uploaded audio, multipart payloads, transcript responses, and chat prompts/responses are handled strictly in memory and forwarded directly to OpenAI or xAI. Nothing is written to disk, temp files, SQLite, or logs.
 - **Metadata-only SQLite:** `/var/lib/meetrec-proxy/meetrec-proxy.sqlite` stores only transient OAuth PKCE states, short-lived hashed auth codes, active sessions, SHA-256 hashed rotating refresh tokens, and redacted usage counters (`userId`, `route`, `provider`, `model`, `statusCode`, `latencyMs`, `requestBytes`, `estimatedUnits`).
-- **Server-side upstream keys:** `OPENAI_API_KEY`, `XAI_API_KEY`, and `OIDC_CLIENT_SECRET` never leave the server. Desktop clients receive only short-lived HS256 JWT access tokens and rotating single-use refresh tokens.
-- **Strict loopback redirect allowlist:** `/oauth/authorize` accepts only `http://127.0.0.1:<port>/callback` for `client_id=meetrec-desktop` with PKCE `S256`.
+- **Server-side upstream keys:** `MEETREC_PROXY_OPENAI_API_KEY`, `MEETREC_PROXY_XAI_API_KEY`, and `MEETREC_PROXY_OIDC_CLIENT_SECRET` never leave the server. Desktop clients receive only short-lived HS256 JWT access tokens and rotating single-use refresh tokens.
+- **Strict loopback redirect allowlist:** `/oauth/authorize` accepts only `http://127.0.0.1:<port>/callback` (unprivileged port `1024..65535`) for `client_id=meetrec-desktop` with PKCE `S256`.
 
 ---
 
@@ -67,7 +67,9 @@ https://meetrec-ai.example.org/oauth/callback
   4. The proxy enforces `hd`, `email_verified === true`, and the email domain suffix on every sign-in.
 - **Microsoft Entra ID:**
   1. Register a single-tenant app with Web redirect URI `https://<host>/oauth/callback` and a client secret.
-  2. Set `MEETREC_PROXY_IDP_PRESET=entra`, `MEETREC_PROXY_ALLOWED_TENANT_ID=<tenant-guid>`, and `MEETREC_PROXY_ALLOWED_EMAIL_DOMAINS=<your-domain>`.
+  2. Under **App registrations -> Token configuration -> Add optional claim -> ID**, enable both `email` and `xms_edov` (email domain owner verified) so Entra ID emits a verified-email claim in the ID token.
+  3. Set `MEETREC_PROXY_IDP_PRESET=entra`, `MEETREC_PROXY_ALLOWED_TENANT_ID=<tenant-guid>`, and `MEETREC_PROXY_ALLOWED_EMAIL_DOMAINS=<your-domain>`.
+  4. The proxy requires `email_verified === true` or Entra's `xms_edov` (`true` / `1`) and fails closed if both are absent or false.
 - **Generic OIDC (Authentik, Keycloak, Okta, etc.):**
   1. Set `MEETREC_PROXY_IDP_PRESET=oidc` and `MEETREC_PROXY_OIDC_ISSUER=https://...`.
   2. Set `MEETREC_PROXY_ALLOWED_EMAIL_DOMAINS` or `MEETREC_PROXY_ALLOWED_EMAILS`.
