@@ -1,0 +1,27 @@
+# Optional Docker Compose setup for third-party self-hosters.
+# First-class deployment is plain Node 22 + systemd on Debian/Ubuntu LXC (see deploy/README.md).
+
+services:
+  meetrec-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      MEETREC_PROXY_LISTEN_HOST: 0.0.0.0
+      MEETREC_PROXY_LISTEN_PORT: 8787
+      MEETREC_PROXY_DATA_DIR: /var/lib/meetrec-proxy
+    ports:
+      - '127.0.0.1:8787:8787'
+    volumes:
+      - meetrec_proxy_data:/var/lib/meetrec-proxy
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  meetrec_proxy_data:

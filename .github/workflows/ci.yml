@@ -23,6 +23,10 @@ jobs:
       - run: npm run format:check
       - run: npm run guard:file-size
       - run: npm run test
+      - run: npm --prefix proxy ci
+      - run: npm --prefix proxy run typecheck
+      - run: npm --prefix proxy run build
+      - run: npm --prefix proxy test
       - run: cargo test --manifest-path native/win-capture/Cargo.toml
 
   win-capture:

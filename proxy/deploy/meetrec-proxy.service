@@ -1,0 +1,40 @@
+[Unit]
+Description=MeetRec Organization AI Proxy (Zero-Persistence)
+Documentation=https://github.com/unkn0wn1/meetrec
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=meetrec-proxy
+Group=meetrec-proxy
+WorkingDirectory=/opt/meetrec-proxy
+EnvironmentFile=/etc/meetrec-proxy/env
+ExecStart=/usr/bin/node /opt/meetrec-proxy/dist/index.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+# Filesystem & privilege hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+StateDirectory=meetrec-proxy
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/meetrec-proxy
+
+# Operational metadata logs go to journald (never audio or transcripts)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=meetrec-proxy
+
+[Install]
+WantedBy=multi-user.target

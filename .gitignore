@@ -8,6 +8,8 @@ dist/
 out/
 recordings/
 native/*/target/
+proxy/node_modules/
+proxy/dist/
 .env
 .env.*
 !.env.example

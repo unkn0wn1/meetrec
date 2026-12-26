@@ -5,3 +5,6 @@ coverage
 recordings
 native/*/target
 package-lock.json
+proxy/node_modules
+proxy/dist
+proxy/package-lock.json
