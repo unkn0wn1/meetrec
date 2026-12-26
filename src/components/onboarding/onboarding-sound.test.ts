@@ -2,7 +2,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { MeetrecApi, SettingsStatus } from '../../../electron/shared/ipc-contract'
+import type {
+  CaptureDeviceSelection,
+  MeetrecApi,
+  SettingsStatus
+} from '../../../electron/shared/ipc-contract'
+import DevicePickerPopover from '@/components/DevicePickerPopover.vue'
 import OnboardingStepSound from '@/components/onboarding/OnboardingStepSound.vue'
 import { useSettingsStore } from '@/stores/settings'
 
@@ -14,7 +19,9 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function makeSettingsStatus(): SettingsStatus {
+function makeSettingsStatus(
+  capture: CaptureDeviceSelection = { micId: null, renderId: null }
+): SettingsStatus {
   return {
     voiceProviderId: 'xai-key',
     aiProviderId: 'xai-key',
@@ -45,20 +52,17 @@ function makeSettingsStatus(): SettingsStatus {
     autoRecord: false,
     silenceAutoStop: false,
     silenceAutoStopSeconds: 120,
-    capture: { micId: null, renderId: null },
+    capture,
     onboardingCompleted: false
   }
 }
 
-function installDelayedProbeMeetrec() {
-  const startEntered = deferred<void>()
-  const startGate = deferred<void>()
-  const startProbe = vi.fn(async () => {
-    startEntered.resolve()
-    await startGate.promise
-  })
+function installProbeMeetrec(
+  startProbeImpl: (selection?: Partial<CaptureDeviceSelection>) => Promise<void>
+) {
+  const startProbe = vi.fn(startProbeImpl)
   const stopProbe = vi.fn(async () => undefined)
-  const status = makeSettingsStatus()
+  let status = makeSettingsStatus()
 
   const meetrec = {
     recording: {
@@ -72,7 +76,11 @@ function installDelayedProbeMeetrec() {
         captureSupported: true,
         unsupportedReason: null
       })),
-      listDevices: vi.fn(async () => ({ platform: 'linux' as const, capture: [], render: [] })),
+      listDevices: vi.fn(async () => ({
+        platform: 'linux' as const,
+        capture: [{ id: 'mic-usb', name: 'USB Headset', isDefault: false }],
+        render: [{ id: 'out-usb', name: 'USB Speakers', isDefault: false }]
+      })),
       startProbe,
       stopProbe,
       onChanged: vi.fn(() => () => undefined),
@@ -82,11 +90,14 @@ function installDelayedProbeMeetrec() {
     settings: {
       get: vi.fn(async () => status),
       validate: vi.fn(async () => status),
-      setCaptureDevices: vi.fn(async () => status)
+      setCaptureDevices: vi.fn(async (next: CaptureDeviceSelection) => {
+        status = makeSettingsStatus(next)
+        return status
+      })
     }
   } as unknown as MeetrecApi
   ;(window as unknown as { meetrec: MeetrecApi }).meetrec = meetrec
-  return { startEntered, startGate, startProbe, stopProbe }
+  return { startProbe, stopProbe }
 }
 
 describe('OnboardingStepSound startProbe race guards', () => {
@@ -96,7 +107,12 @@ describe('OnboardingStepSound startProbe race guards', () => {
   })
 
   it('calls stopProbe immediately when a delayed startProbe resolves after unmount', async () => {
-    const { startEntered, startGate, startProbe, stopProbe } = installDelayedProbeMeetrec()
+    const startEntered = deferred<void>()
+    const startGate = deferred<void>()
+    const { startProbe, stopProbe } = installProbeMeetrec(async () => {
+      startEntered.resolve()
+      await startGate.promise
+    })
     const pinia = createPinia()
     setActivePinia(pinia)
     await useSettingsStore().refresh()
@@ -105,18 +121,21 @@ describe('OnboardingStepSound startProbe race guards', () => {
     await startEntered.promise
     expect(startProbe).toHaveBeenCalledTimes(1)
 
-    // Unmount while startProbe is still in flight.
     wrapper.unmount()
     expect(stopProbe).toHaveBeenCalledTimes(1)
 
-    // Delayed startProbe now resolves -> must immediately tear down with a second stopProbe().
     startGate.resolve()
     await flushPromises()
     expect(stopProbe).toHaveBeenCalledTimes(2)
   })
 
-  it('calls stopProbe immediately when a delayed startProbe resolves after document becomes hidden', async () => {
-    const { startEntered, startGate, startProbe, stopProbe } = installDelayedProbeMeetrec()
+  it('calls stopProbe immediately when a delayed startProbe resolves while document is still hidden', async () => {
+    const startEntered = deferred<void>()
+    const startGate = deferred<void>()
+    const { startProbe, stopProbe } = installProbeMeetrec(async () => {
+      startEntered.resolve()
+      await startGate.promise
+    })
     const pinia = createPinia()
     setActivePinia(pinia)
     await useSettingsStore().refresh()
@@ -125,15 +144,86 @@ describe('OnboardingStepSound startProbe race guards', () => {
     await startEntered.promise
     expect(startProbe).toHaveBeenCalledTimes(1)
 
-    // Window hides to tray while startProbe is still in flight.
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
     expect(stopProbe).toHaveBeenCalledTimes(1)
 
-    // Delayed startProbe now resolves -> must immediately call stopProbe() again.
     startGate.resolve()
     await flushPromises()
     expect(stopProbe).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
+  })
+
+  it('does NOT stop the newer probe when a stale startProbe settles after hide -> show', async () => {
+    const firstEntered = deferred<void>()
+    const firstGate = deferred<void>()
+    let call = 0
+    const { startProbe, stopProbe } = installProbeMeetrec(async () => {
+      call += 1
+      if (call === 1) {
+        firstEntered.resolve()
+        await firstGate.promise
+      }
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    await useSettingsStore().refresh()
+
+    const wrapper = mount(OnboardingStepSound, { global: { plugins: [pinia] } })
+    await firstEntered.promise
+    expect(startProbe).toHaveBeenCalledTimes(1)
+
+    // Hide window -> stops once.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(stopProbe).toHaveBeenCalledTimes(1)
+
+    // Show window again -> starts newer probe (#2) which completes cleanly.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(startProbe).toHaveBeenCalledTimes(2)
+
+    // Stale first startProbe finally settles while visible -> must NOT stop probe #2.
+    firstGate.resolve()
+    await flushPromises()
+    expect(stopProbe).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('does NOT stop the newer probe when a stale startProbe settles after a device change', async () => {
+    const firstEntered = deferred<void>()
+    const firstGate = deferred<void>()
+    let call = 0
+    const { startProbe, stopProbe } = installProbeMeetrec(async () => {
+      call += 1
+      if (call === 1) {
+        firstEntered.resolve()
+        await firstGate.promise
+      }
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    await useSettingsStore().refresh()
+
+    const wrapper = mount(OnboardingStepSound, { global: { plugins: [pinia] } })
+    await firstEntered.promise
+    expect(startProbe).toHaveBeenCalledTimes(1)
+
+    // User switches to USB headset while first startProbe is still in flight.
+    const picker = wrapper.findComponent(DevicePickerPopover)
+    picker.vm.$emit('select', { micId: 'mic-usb', renderId: 'out-usb' })
+    await flushPromises()
+    expect(startProbe).toHaveBeenCalledTimes(2)
+    expect(startProbe).toHaveBeenLastCalledWith({ micId: 'mic-usb', renderId: 'out-usb' })
+    expect(stopProbe).not.toHaveBeenCalled()
+
+    // Stale first startProbe settles -> must NOT tear down the USB headset probe.
+    firstGate.resolve()
+    await flushPromises()
+    expect(stopProbe).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { ProxyDiscoveryInfo, ProxySettingsView } from '../../electron/shared/ipc-contract'
 import {
+  GENERIC_CALENDAR_CONNECT_ERROR,
   GENERIC_ORG_CONNECT_ERROR,
   displayOrgHost,
+  formatCalendarConnectError,
   formatOrgSignInError,
   isManagedOrg,
   isOrgLocked,
@@ -143,6 +145,19 @@ describe('error sanitization and jargon-free guardrail', () => {
     ]) {
       expect(formatOrgSignInError(new Error(unmatched))).toBe(GENERIC_ORG_CONNECT_ERROR)
     }
+
+    for (const calErr of [
+      'Google OAuth callback timed out.',
+      "Error invoking remote method 'calendar:connect': Error: invalid_grant",
+      'ECONNRESET while connecting Microsoft calendar'
+    ]) {
+      const formatted = formatCalendarConnectError(new Error(calErr))
+      expect(formatted).not.toContain('Check the address')
+      expect(formatted).not.toMatch(FORBIDDEN_WORDS)
+    }
+    expect(formatCalendarConnectError(new Error('invalid_grant'))).toBe(
+      GENERIC_CALENDAR_CONNECT_ERROR
+    )
   })
 
   it('decides first-run onboarding only when incomplete and no provider is configured', () => {

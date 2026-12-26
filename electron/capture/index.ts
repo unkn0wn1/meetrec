@@ -10,12 +10,7 @@ export function createCapture(platform: NodeJS.Platform = process.platform): Aud
   throw new Error(`Unsupported platform: ${platform}`)
 }
 
-export {
-  audioProbeGeneration,
-  listCaptureDevices,
-  startAudioProbe,
-  stopAudioProbe
-} from './devices'
+export { audioProbeStopEpoch, listCaptureDevices, startAudioProbe, stopAudioProbe } from './devices'
 export type {
   AudioCapture,
   AudioChannels,

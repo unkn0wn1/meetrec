@@ -41,12 +41,17 @@ export interface ProxyControllerDeps {
 
 export class ProxySettingsController {
   private readonly refreshCoordinator = new ProxyRefreshCoordinator()
-  private connectGeneration = 0
+  private latestConnectAttempt = 0
+  private cancelledAttempt = 0
   private connectCancel: (() => void) | null = null
   private connectPending = false
   private connectError: string | null = null
 
   constructor(private readonly deps: ProxyControllerDeps) {}
+
+  private isAttemptActive(attemptId: number): boolean {
+    return attemptId === this.latestConnectAttempt && attemptId > this.cancelledAttempt
+  }
 
   httpOptions(): ProxyHttpOptions {
     return {
@@ -95,8 +100,8 @@ export class ProxySettingsController {
     const targetUrl = resolveTargetProxyUrl(input.proxyUrl, input.managed, settings)
     const validatedTarget = validateProxyUrl(targetUrl, this.httpOptions())
 
-    this.connectGeneration += 1
-    const generation = this.connectGeneration
+    this.latestConnectAttempt += 1
+    const attemptId = this.latestConnectAttempt
     this.connectCancel?.()
     this.connectCancel = null
     this.connectPending = true
@@ -104,7 +109,7 @@ export class ProxySettingsController {
 
     try {
       const { baseUrl, discovery } = await this.discover(validatedTarget)
-      if (generation !== this.connectGeneration) return
+      if (!this.isAttemptActive(attemptId)) return
 
       const verifier = codeVerifier()
       const state = oauthState()
@@ -113,7 +118,7 @@ export class ProxySettingsController {
         timeoutMs: this.deps.oauthTimeoutMs ?? PROXY_OAUTH_TIMEOUT_MS,
         publicHost: '127.0.0.1'
       })
-      if (generation !== this.connectGeneration) {
+      if (!this.isAttemptActive(attemptId)) {
         session.cancel()
         return
       }
@@ -137,7 +142,7 @@ export class ProxySettingsController {
       await this.deps.openExternal(authUrl)
 
       const code = await session.result
-      if (generation !== this.connectGeneration) return
+      if (!this.isAttemptActive(attemptId)) return
 
       const tokens = await exchangeProxyCode({
         tokenEndpoint: discovery.tokenEndpoint,
@@ -149,17 +154,21 @@ export class ProxySettingsController {
         fetchImpl: this.proxyFetch(),
         httpOptions: this.httpOptions()
       })
-      if (generation !== this.connectGeneration) return
+      if (!this.isAttemptActive(attemptId)) return
 
       await this.deps.secrets.writeProxyOAuth(tokens)
-      if (generation !== this.connectGeneration) {
-        await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+      if (!this.isAttemptActive(attemptId)) {
+        if (this.latestConnectAttempt === attemptId) {
+          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+        }
         return
       }
 
       const latest = await input.loadSettings()
-      if (generation !== this.connectGeneration) {
-        await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+      if (!this.isAttemptActive(attemptId)) {
+        if (this.latestConnectAttempt === attemptId) {
+          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+        }
         return
       }
       const previousVoice = latest.voiceProviderId
@@ -179,22 +188,24 @@ export class ProxySettingsController {
       updated = applyRoleList(updated, 'org-proxy', 'ai', discovery.models.ai, fetchedAt)
       updated = { ...updated, voiceProviderId: 'org-proxy', aiProviderId: 'org-proxy' }
       await input.saveSettings(updated)
-      if (generation !== this.connectGeneration) {
-        await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
-        const current = await input.loadSettings().catch(() => null)
-        if (current) {
-          await input
-            .saveSettings({
-              ...current,
-              voiceProviderId: previousVoice,
-              aiProviderId: previousAi
-            })
-            .catch(() => undefined)
+      if (!this.isAttemptActive(attemptId)) {
+        if (this.latestConnectAttempt === attemptId) {
+          await this.deps.secrets.clearProxyOAuth().catch(() => undefined)
+          const current = await input.loadSettings().catch(() => null)
+          if (current && this.latestConnectAttempt === attemptId) {
+            await input
+              .saveSettings({
+                ...current,
+                voiceProviderId: previousVoice,
+                aiProviderId: previousAi
+              })
+              .catch(() => undefined)
+          }
         }
         return
       }
     } catch (err) {
-      if (generation === this.connectGeneration) {
+      if (this.isAttemptActive(attemptId)) {
         const message = err instanceof Error ? err.message : 'Organization sign-in failed.'
         if (message !== 'Sign-in cancelled.') {
           this.connectError = message
@@ -202,7 +213,7 @@ export class ProxySettingsController {
         }
       }
     } finally {
-      if (generation === this.connectGeneration) {
+      if (attemptId === this.latestConnectAttempt) {
         this.connectPending = false
         this.connectCancel = null
       }
@@ -210,7 +221,7 @@ export class ProxySettingsController {
   }
 
   cancelConnect(): void {
-    this.connectGeneration += 1
+    this.cancelledAttempt = this.latestConnectAttempt
     this.connectCancel?.()
     this.connectCancel = null
     this.connectPending = false

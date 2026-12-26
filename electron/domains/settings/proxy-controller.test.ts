@@ -45,6 +45,7 @@ function deferred<T>() {
 
 async function startMockProxy(): Promise<{ baseUrl: string }> {
   let baseUrl = ''
+  let tokenSeq = 0
   let pendingCode: { code: string; challenge: string; redirectUri: string } | null = null
 
   const server = createServer(async (req, res) => {
@@ -90,14 +91,15 @@ async function startMockProxy(): Promise<{ baseUrl: string }> {
         return
       }
       pendingCode = null
+      tokenSeq += 1
       res.statusCode = 200
       res.setHeader('content-type', 'application/json')
       res.end(
         JSON.stringify({
-          access_token: 'jwt-access-1',
+          access_token: `jwt-access-${tokenSeq}`,
           token_type: 'Bearer',
           expires_in: 1800,
-          refresh_token: 'mr_rt_1',
+          refresh_token: `mr_rt_${tokenSeq}`,
           user: { email: 'priya@animalaidunlimited.org', name: 'Priya' }
         })
       )
@@ -240,6 +242,69 @@ describe('ProxySettingsController cancel race & sign-out fallback', () => {
     expect(await secrets.readProxyOAuth()).toBeNull()
     expect(persisted.voiceProviderId).toBe('openai')
     expect(persisted.aiProviderId).toBe('openai')
+  })
+
+  it('skips cancel rollback when a newer connectProxy has already started and succeeded', async () => {
+    const proxy = await startMockProxy()
+    const dir = tempDir()
+    const devEnv = { MEETREC_ALLOW_INSECURE_LOCAL_PROXY: '1' }
+    const secrets = new SecretStore({ userDataDir: () => dir, safeStorage: plainStorage })
+    const controller = new ProxySettingsController({
+      secrets,
+      env: () => devEnv,
+      now: () => 1_700_000_000_000,
+      isPackaged: () => false,
+      openExternal: followAuthorize
+    })
+
+    let persisted: AppSettings = {
+      ...defaultAppSettings(),
+      voiceProviderId: 'openai',
+      aiProviderId: 'openai'
+    }
+    const firstSaveEntered = deferred<void>()
+    const firstSaveRelease = deferred<void>()
+    let saveCalls = 0
+
+    const firstAttempt = controller.connect({
+      proxyUrl: proxy.baseUrl,
+      managed: null,
+      loadSettings: async () => persisted,
+      saveSettings: async (next) => {
+        saveCalls += 1
+        if (saveCalls === 1) {
+          firstSaveEntered.resolve()
+          await firstSaveRelease.promise
+        }
+        persisted = next
+      }
+    })
+
+    await firstSaveEntered.promise
+    // Cancel attempt #1 while its saveSettings is paused, then immediately start attempt #2.
+    controller.cancelConnect()
+
+    await controller.connect({
+      proxyUrl: proxy.baseUrl,
+      managed: null,
+      loadSettings: async () => persisted,
+      saveSettings: async (next) => {
+        persisted = next
+      }
+    })
+
+    const secondTokens = await secrets.readProxyOAuth()
+    expect(secondTokens?.accessToken).toBe('jwt-access-2')
+    expect(persisted.voiceProviderId).toBe('org-proxy')
+    expect(persisted.aiProviderId).toBe('org-proxy')
+
+    // Now let cancelled attempt #1 finish -> must NOT erase attempt #2's tokens or defaults.
+    firstSaveRelease.resolve()
+    await firstAttempt
+
+    expect((await secrets.readProxyOAuth())?.accessToken).toBe('jwt-access-2')
+    expect(persisted.voiceProviderId).toBe('org-proxy')
+    expect(persisted.aiProviderId).toBe('org-proxy')
   })
 
   it('falls back voice/AI defaults to an already-configured non-org provider on signOutProxy (unless lockProvider)', async () => {

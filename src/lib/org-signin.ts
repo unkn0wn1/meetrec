@@ -86,8 +86,24 @@ export function cleanIpcError(caught: unknown): string {
 export const GENERIC_ORG_CONNECT_ERROR =
   'Could not connect right now. Check the address and try again.'
 
+export const GENERIC_CALENDAR_CONNECT_ERROR =
+  'Could not connect your calendar right now. Please try again.'
+
 export function containsStaffJargon(text: string): boolean {
   return FORBIDDEN_STAFF_JARGON_RE.test(text)
+}
+
+export function formatCalendarConnectError(caught: unknown): string {
+  const raw = caught instanceof Error ? caught.message : typeof caught === 'string' ? caught : ''
+  const cleaned = stripElectronIpcPrefix(raw)
+  if (!cleaned) return GENERIC_CALENDAR_CONNECT_ERROR
+  if (/cancelled|canceled/i.test(cleaned)) {
+    return 'Calendar sign-in was cancelled.'
+  }
+  if (/timed out|timeout/i.test(cleaned)) {
+    return 'Calendar sign-in timed out. Please try again.'
+  }
+  return GENERIC_CALENDAR_CONNECT_ERROR
 }
 
 /**

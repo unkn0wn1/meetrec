@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { Check, Loader2 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
-import { formatOrgSignInError } from '@/lib/org-signin'
+import { formatCalendarConnectError } from '@/lib/org-signin'
 import { useCalendarStore } from '@/stores/calendar'
 
 const emit = defineEmits<{
@@ -26,7 +26,7 @@ const finishLabel = computed(() => (anyConnected.value ? 'Finish' : 'Skip for no
 const errorMessage = computed(() => {
   const raw =
     calendar.error ?? calendar.status?.google.error ?? calendar.status?.microsoft.error ?? null
-  return raw ? formatOrgSignInError(raw) : null
+  return raw ? formatCalendarConnectError(raw) : null
 })
 
 onMounted(() => {

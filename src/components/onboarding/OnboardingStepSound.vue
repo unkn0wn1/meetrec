@@ -53,9 +53,11 @@ async function startIdleProbe(selection?: CaptureDeviceSelection): Promise<void>
       renderId: settings.captureRenderId
     }
   )
-  if (unmounted || document.hidden || token !== probeToken) {
+  if (unmounted || document.hidden) {
     await session.stopProbe()
+    return
   }
+  if (token !== probeToken) return
 }
 
 function stopIdleProbe(): void {

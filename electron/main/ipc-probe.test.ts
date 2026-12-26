@@ -23,7 +23,7 @@ describe('startAudioProbeWithSavedDevices race safety', () => {
       rawSelection: undefined,
       isRecordingActive: () => false,
       readSavedDevices: () => savedDevicesGate.promise,
-      getGeneration: () => probeController.generation(),
+      getStopEpoch: () => probeController.stopEpoch(),
       startProbe: startProbeSpy
     })
 
@@ -50,7 +50,7 @@ describe('startAudioProbeWithSavedDevices race safety', () => {
       rawSelection: { micId: 'mic-2', renderId: null },
       isRecordingActive: () => active,
       readSavedDevices: () => savedDevicesGate.promise,
-      getGeneration: () => probeController.generation(),
+      getStopEpoch: () => probeController.stopEpoch(),
       startProbe: startProbeSpy
     })
 
@@ -60,6 +60,47 @@ describe('startAudioProbeWithSavedDevices race safety', () => {
 
     expect(await startCall).toBe(false)
     expect(startProbeSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not abort a newer start when an overlapping start runs during readSavedDevices', async () => {
+    const firstReadGate = deferred<CaptureDeviceSelection>()
+    const secondReadGate = deferred<CaptureDeviceSelection>()
+    const probeController = createAudioProbeController({
+      startPlatformProbe: vi.fn(async () => ({ stop: vi.fn(async () => undefined) }))
+    })
+    const startedMics: (string | null)[] = []
+    const startProbeSpy = vi.fn(async (options) => {
+      startedMics.push(options.micId ?? null)
+      await probeController.start(options, 'linux')
+    })
+
+    const epochBefore = probeController.stopEpoch()
+    const firstCall = startAudioProbeWithSavedDevices({
+      rawSelection: { micId: 'mic-old', renderId: null },
+      isRecordingActive: () => false,
+      readSavedDevices: () => firstReadGate.promise,
+      getStopEpoch: () => probeController.stopEpoch(),
+      startProbe: startProbeSpy
+    })
+    const secondCall = startAudioProbeWithSavedDevices({
+      rawSelection: { micId: 'mic-new', renderId: null },
+      isRecordingActive: () => false,
+      readSavedDevices: () => secondReadGate.promise,
+      getStopEpoch: () => probeController.stopEpoch(),
+      startProbe: startProbeSpy
+    })
+
+    // First start completes before second read finishes -> must NOT increment stopEpoch.
+    firstReadGate.resolve({ micId: null, renderId: null })
+    expect(await firstCall).toBe(true)
+    expect(probeController.stopEpoch()).toBe(epochBefore)
+
+    // Second start now resolves and proceeds cleanly with the newer device.
+    secondReadGate.resolve({ micId: null, renderId: null })
+    expect(await secondCall).toBe(true)
+    expect(startedMics).toEqual(['mic-old', 'mic-new'])
+    expect(probeController.isRunning()).toBe(true)
+    await probeController.stop()
   })
 
   it('starts the probe normally when no stop or recording raced readSavedDevices', async () => {
@@ -74,7 +115,7 @@ describe('startAudioProbeWithSavedDevices race safety', () => {
       rawSelection: undefined,
       isRecordingActive: () => false,
       readSavedDevices: async () => ({ micId: 'mic-saved', renderId: 'render-saved' }),
-      getGeneration: () => probeController.generation(),
+      getStopEpoch: () => probeController.stopEpoch(),
       startProbe: startProbeSpy
     })
 
