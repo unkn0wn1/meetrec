@@ -353,4 +353,39 @@ describe('app settings', () => {
     expect(invalid.legacy).toBe(true)
     expect(invalid.settings.onboardingCompleted).toBe(false)
   })
+
+  it('defaults showConsentReminder to true and trayNoticeShown to false without marking legacy', () => {
+    const missing = parseAppSettings(
+      JSON.stringify({
+        voiceProviderId: 'openai',
+        aiProviderId: 'xai-key',
+        models: defaultAppSettings().models
+      })
+    )
+    expect(missing.legacy).toBe(false)
+    expect(missing.settings.showConsentReminder).toBe(true)
+    expect(missing.settings.trayNoticeShown).toBe(false)
+
+    const updated = parseAppSettings(
+      JSON.stringify({
+        ...defaultAppSettings(),
+        showConsentReminder: false,
+        trayNoticeShown: true
+      })
+    )
+    expect(updated.legacy).toBe(false)
+    expect(updated.settings.showConsentReminder).toBe(false)
+    expect(updated.settings.trayNoticeShown).toBe(true)
+
+    const broken = parseAppSettings(
+      JSON.stringify({
+        ...defaultAppSettings(),
+        showConsentReminder: 'nope',
+        trayNoticeShown: 1
+      })
+    )
+    expect(broken.legacy).toBe(true)
+    expect(broken.settings.showConsentReminder).toBe(true)
+    expect(broken.settings.trayNoticeShown).toBe(false)
+  })
 })

@@ -6,6 +6,7 @@ import type {
   SearchSnapshot
 } from '../../electron/shared/search-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
+import { messageFrom } from '@/lib/errors'
 
 function emptySnapshot(): SearchSnapshot {
   return {
@@ -94,7 +95,7 @@ export const useMeetingSearchStore = defineStore('meeting-search', () => {
       hits.value = await useMeetrec().search.query(text)
     } catch (caught) {
       hits.value = []
-      queryError.value = caught instanceof Error ? caught.message : 'Search failed.'
+      queryError.value = messageFrom(caught, 'Search failed.')
     } finally {
       querying.value = false
     }

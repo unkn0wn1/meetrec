@@ -1,12 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parseDestination, type RecordingDestination } from '../../shared/destination'
-import {
-  SILENCE_AUTO_STOP_SECONDS_DEFAULT,
-  SILENCE_AUTO_STOP_SECONDS_MAX,
-  SILENCE_AUTO_STOP_SECONDS_MIN
-} from '../../shared/ipc-contract'
+import type { RecordingDestination } from '../../shared/destination'
+import { SILENCE_AUTO_STOP_SECONDS_DEFAULT } from '../../shared/ipc-contract'
 import {
   DEFAULT_PROVIDER,
   PROVIDER_IDS,
@@ -20,6 +16,7 @@ import {
   parseCaptureDevicePrefs,
   type CaptureDevicePrefs
 } from './capture-prefs'
+import { clampSilenceSeconds, parseGeneralPrefs } from './general-prefs'
 import {
   defaultMeetingSearchPrefs,
   parseMeetingSearchPrefs,
@@ -28,6 +25,7 @@ import {
 import type { ProxyUrlValidationOptions } from '../providers/proxy-url'
 import { parseStoredProxySettings, type StoredProxySettings } from './proxy-settings'
 
+export { clampSilenceSeconds }
 export type { StoredProxySettings }
 
 export interface ProviderModels {
@@ -58,6 +56,8 @@ export interface AppSettings {
   meetingSearch: MeetingSearchPrefs
   proxy: StoredProxySettings | null
   onboardingCompleted: boolean
+  showConsentReminder: boolean
+  trayNoticeShown: boolean
 }
 
 export interface ParsedAppSettings {
@@ -78,7 +78,9 @@ export function defaultAppSettings(): AppSettings {
     capture: defaultCaptureDevicePrefs(),
     meetingSearch: defaultMeetingSearchPrefs(),
     proxy: null,
-    onboardingCompleted: false
+    onboardingCompleted: false,
+    showConsentReminder: true,
+    trayNoticeShown: false
   }
 }
 
@@ -126,7 +128,7 @@ export function parseAppSettings(
   const proxy = parseStoredProxySettings(record.proxy, proxyOptions)
   if (!hasBoth) {
     const provider = isProviderId(record.provider) ? record.provider : DEFAULT_PROVIDER
-    const general = generalPrefs(record)
+    const general = parseGeneralPrefs(record)
     return {
       settings: {
         voiceProviderId: provider,
@@ -140,12 +142,14 @@ export function parseAppSettings(
         capture: capture.prefs,
         meetingSearch: meeting.prefs,
         proxy: proxy.proxy,
-        onboardingCompleted: general.onboardingCompleted
+        onboardingCompleted: general.onboardingCompleted,
+        showConsentReminder: general.showConsentReminder,
+        trayNoticeShown: general.trayNoticeShown
       },
       legacy: true
     }
   }
-  const general = generalPrefs(record)
+  const general = parseGeneralPrefs(record)
   const settings: AppSettings = {
     voiceProviderId: parseProviderId(record.voiceProviderId),
     aiProviderId: parseProviderId(record.aiProviderId),
@@ -158,7 +162,9 @@ export function parseAppSettings(
     capture: capture.prefs,
     meetingSearch: meeting.prefs,
     proxy: proxy.proxy,
-    onboardingCompleted: general.onboardingCompleted
+    onboardingCompleted: general.onboardingCompleted,
+    showConsentReminder: general.showConsentReminder,
+    trayNoticeShown: general.trayNoticeShown
   }
   const legacy =
     general.legacy ||
@@ -170,61 +176,6 @@ export function parseAppSettings(
     !modelsMatch(record.models, settings.models) ||
     cacheIsLegacy(record.modelCache, settings.modelCache)
   return { settings, legacy }
-}
-
-function generalPrefs(record: Record<string, unknown>): {
-  destination: RecordingDestination
-  autoRecord: boolean
-  silenceAutoStop: boolean
-  silenceAutoStopSeconds: number
-  onboardingCompleted: boolean
-  legacy: boolean
-} {
-  const destination = parseDestination(record.destination)
-  const autoRecord = record.autoRecord === true
-  const onboardingCompleted = record.onboardingCompleted === true
-  const silence = silencePrefs(record)
-  return {
-    destination,
-    autoRecord,
-    silenceAutoStop: silence.enabled,
-    silenceAutoStopSeconds: silence.seconds,
-    onboardingCompleted,
-    legacy:
-      (record.destination !== undefined && record.destination !== destination) ||
-      (record.autoRecord !== undefined && typeof record.autoRecord !== 'boolean') ||
-      (record.onboardingCompleted !== undefined &&
-        typeof record.onboardingCompleted !== 'boolean') ||
-      silence.legacy
-  }
-}
-
-export function clampSilenceSeconds(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return SILENCE_AUTO_STOP_SECONDS_DEFAULT
-  const rounded = Math.round(value)
-  if (rounded < SILENCE_AUTO_STOP_SECONDS_MIN) return SILENCE_AUTO_STOP_SECONDS_MIN
-  if (rounded > SILENCE_AUTO_STOP_SECONDS_MAX) return SILENCE_AUTO_STOP_SECONDS_MAX
-  return rounded
-}
-
-function silencePrefs(record: Record<string, unknown>): {
-  enabled: boolean
-  seconds: number
-  legacy: boolean
-} {
-  const enabledRaw = record.silenceAutoStop
-  const secondsRaw = record.silenceAutoStopSeconds
-  const seconds = clampSilenceSeconds(secondsRaw)
-  const secondsLegacy = secondsRaw !== undefined && !silenceSecondsMatch(secondsRaw, seconds)
-  return {
-    enabled: enabledRaw === true,
-    seconds,
-    legacy: (enabledRaw !== undefined && typeof enabledRaw !== 'boolean') || secondsLegacy
-  }
-}
-
-function silenceSecondsMatch(value: unknown, seconds: number): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value === seconds
 }
 
 export function readSilenceAutoStop(userDataDir: string): {

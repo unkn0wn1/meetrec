@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Loader2 } from 'lucide-vue-next'
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
 import CloudUploadButton from '@/components/CloudUploadButton.vue'
@@ -23,6 +23,9 @@ const playback = useTemplateRef<{
   seekMs: (ms: number) => void
   play: () => void
 }>('playback')
+const transcriptPanel = useTemplateRef<{
+  focusSearch: () => void
+}>('transcriptPanel')
 
 const id = computed(() => String(route.params.id ?? ''))
 const consumedSeek = ref('')
@@ -71,6 +74,24 @@ async function onDelete(removeCloud: boolean): Promise<void> {
   const ok = await library.remove(id.value, removeCloud)
   if (ok) void router.push({ name: 'library' })
 }
+
+function onFindShortcut(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f') return
+  if (!library.detail?.transcript || library.detail.transcript.segments.length === 0) return
+  event.preventDefault()
+  pane.value = 'transcript'
+  void nextTick(() => {
+    transcriptPanel.value?.focusSearch()
+  })
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onFindShortcut)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onFindShortcut)
+})
 
 const panes = [
   { id: 'playback', label: 'Playback' },
@@ -129,6 +150,7 @@ const panes = [
           />
           <TranscriptPanel
             v-else-if="pane === 'transcript'"
+            ref="transcriptPanel"
             :transcript="library.detail.transcript"
             :speakers="library.detail.meta.speakers"
             :busy="library.busy"
@@ -139,7 +161,10 @@ const panes = [
           />
           <SummaryPanel
             v-else
+            :recording-id="id"
             :summary="library.detail.summary"
+            :transcript="library.detail.transcript"
+            :speakers="library.detail.meta.speakers"
             :has-transcript="library.detail.hasTranscript"
             :busy="library.busy"
             :can-summarize="settings.canSummarize"

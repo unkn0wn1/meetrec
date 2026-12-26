@@ -5,7 +5,8 @@
 - Store API keys and xAI OAuth refresh and access tokens with Electron `safeStorage` in `userData/secrets.bin`. If OS encryption is unavailable, the same file holds a marked plaintext fallback and main logs a warning. Still never `localStorage`.
 - `userData/settings.json` holds the Voice default, the AI default, each provider’s selected model ids, and the cached model id lists from Test (`modelCache`). Those are not secrets.
 - The renderer never receives long-lived provider API keys or OAuth tokens. Settings IPC returns provider ids, model ids, whether credentials exist, Live and Test results, and — only during device sign-in — the user code and verification URL. Credential checks, role probes, and model listing run in the main process. A failed model list does not return the response body.
-- Redact secrets in logs.
+- Redact secrets in logs. The rolling diagnostics logger (`userData/logs/main.log`, 2 MB × 3 files, `0o600` on POSIX) scrubs `Authorization` headers, `Bearer` tokens, JWTs, API keys, refresh/access tokens, OAuth query params (`code=`, `state=`), and never logs audio bytes, transcripts, or summaries. Diagnostics export (`diagnostics:export`) includes only app/OS metadata, capture backend status, a strict allowlist of non-secret settings, and the redacted log tail; `diagnostics:showInFolder` and `library:showInFolder` never accept raw filesystem paths from the renderer.
+- Renderer Markdown summary and transcript search highlights render structured tokens strictly via Vue template interpolation (`{{ }}`) — never `v-html`.
 
 ## xAI device-code client
 

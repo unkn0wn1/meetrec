@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import type { UpdateSnapshot } from '../../electron/shared/ipc-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
+import { messageFrom } from '@/lib/errors'
 import { useRecordingSessionStore } from '@/stores/recordingSession'
 
 function idleSnapshot(): UpdateSnapshot {
@@ -84,7 +85,7 @@ export const useUpdaterStore = defineStore('updater', () => {
 })
 
 function failed(current: UpdateSnapshot, caught: unknown): UpdateSnapshot {
-  const message = caught instanceof Error ? caught.message : 'Could not check for updates.'
+  const message = messageFrom(caught, 'Could not check for updates.')
   return {
     ...current,
     phase: 'error',

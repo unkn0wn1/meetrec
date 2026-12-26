@@ -65,6 +65,11 @@ function onSilenceSeconds(event: Event): void {
   if (!Number.isFinite(raw)) return
   void settings.setSilenceAutoStop(true, raw)
 }
+
+function onConsentReminder(event: Event): void {
+  const checked = event.target instanceof HTMLInputElement && event.target.checked
+  void settings.setShowConsentReminder(checked)
+}
 </script>
 
 <template>
@@ -185,6 +190,23 @@ function onSilenceSeconds(event: Event): void {
         <span class="text-muted-foreground">seconds</span>
       </label>
     </div>
+
+    <label class="flex items-start gap-2 text-sm">
+      <input
+        class="mt-0.5"
+        type="checkbox"
+        :checked="settings.showConsentReminder"
+        :disabled="settings.saving"
+        @change="onConsentReminder"
+      />
+      <span>
+        <span class="font-medium">Show recording consent reminder</span>
+        <span class="mt-1 block text-muted-foreground">
+          Shows a brief reminder under the recording bar when you start recording so you remember to
+          let everyone know.
+        </span>
+      </span>
+    </label>
 
     <SettingsMeetingSearch />
 

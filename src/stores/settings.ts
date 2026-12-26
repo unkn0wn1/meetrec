@@ -47,6 +47,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const captureMicId = ref<string | null>(null)
   const captureRenderId = ref<string | null>(null)
   const onboardingCompleted = ref(false)
+  const showConsentReminder = ref(true)
   const loaded = ref(false)
   const loading = ref(false)
   const saving = ref(false)
@@ -86,6 +87,7 @@ export const useSettingsStore = defineStore('settings', () => {
     captureMicId.value = status.capture?.micId ?? null
     captureRenderId.value = status.capture?.renderId ?? null
     onboardingCompleted.value = status.onboardingCompleted
+    showConsentReminder.value = status.showConsentReminder !== false
     loaded.value = true
     error.value = null
     if (status.cards.find((card) => card.id === 'org-proxy')?.configured) {
@@ -291,6 +293,11 @@ export const useSettingsStore = defineStore('settings', () => {
     await save(() => useMeetrec().settings.setCaptureDevices(next))
   }
 
+  async function setShowConsentReminder(enabled: boolean): Promise<void> {
+    if (enabled === showConsentReminder.value) return
+    await save(() => useMeetrec().settings.setShowConsentReminder(enabled))
+  }
+
   async function save(call: () => Promise<SettingsStatus>): Promise<SettingsStatus | null> {
     saving.value = true
     try {
@@ -328,6 +335,7 @@ export const useSettingsStore = defineStore('settings', () => {
     captureMicId,
     captureRenderId,
     onboardingCompleted,
+    showConsentReminder,
     loaded,
     loading,
     saving,
@@ -362,6 +370,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setDestination,
     setAutoRecord,
     setSilenceAutoStop,
-    setCaptureDevices
+    setCaptureDevices,
+    setShowConsentReminder
   }
 })

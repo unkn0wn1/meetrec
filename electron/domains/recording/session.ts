@@ -74,6 +74,7 @@ export function statusFromSession(
   }
   return {
     phase: options?.phase ?? 'recording',
+    recordingId: session.id,
     outPath: session.outPath,
     startedAt: new Date(session.startedAtMs).toISOString(),
     captureMode: session.captureMode,

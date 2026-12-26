@@ -287,6 +287,7 @@ export class RecordingController {
     this.startingId = null
     this.emit()
     return {
+      recordingId: folder.id,
       outPath: layout.audioPath,
       captureMode: started.captureMode,
       audioChannels,

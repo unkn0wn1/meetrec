@@ -9,6 +9,7 @@ import type {
   UpdateSnapshot
 } from '../shared/ipc-contract'
 import { IPC } from '../shared/ipc-contract'
+import { DIAGNOSTICS_IPC } from '../shared/diagnostics-contract'
 import type { SearchSnapshot } from '../shared/search-contract'
 import { SEARCH_IPC } from '../shared/search-contract'
 
@@ -63,6 +64,8 @@ const api: MeetrecApi = {
     transcribe: (id) => ipcRenderer.invoke(IPC.libraryTranscribe, id),
     summarize: (id) => ipcRenderer.invoke(IPC.librarySummarize, id),
     delete: (id, options) => ipcRenderer.invoke(IPC.libraryDelete, id, options),
+    exportSummary: (id) => ipcRenderer.invoke(IPC.libraryExportSummary, id),
+    showInFolder: (id) => ipcRenderer.invoke(IPC.libraryShowInFolder, id),
     onJobProgress: (listener) => subscribe<LibraryJobProgress>(IPC.libraryJobProgress, listener)
   },
   settings: {
@@ -87,7 +90,13 @@ const api: MeetrecApi = {
     setAutoRecord: (enabled) => ipcRenderer.invoke(IPC.settingsSetAutoRecord, enabled),
     setSilenceAutoStop: (input) => ipcRenderer.invoke(IPC.settingsSetSilenceAutoStop, input),
     setCaptureDevices: (input) => ipcRenderer.invoke(IPC.settingsSetCaptureDevices, input),
-    completeOnboarding: () => ipcRenderer.invoke(IPC.settingsCompleteOnboarding)
+    completeOnboarding: () => ipcRenderer.invoke(IPC.settingsCompleteOnboarding),
+    setShowConsentReminder: (enabled) =>
+      ipcRenderer.invoke(IPC.settingsSetShowConsentReminder, enabled)
+  },
+  diagnostics: {
+    export: () => ipcRenderer.invoke(DIAGNOSTICS_IPC.export),
+    showInFolder: () => ipcRenderer.invoke(DIAGNOSTICS_IPC.showInFolder)
   },
   updater: {
     get: () => ipcRenderer.invoke(IPC.updaterGet),

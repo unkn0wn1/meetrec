@@ -1,4 +1,6 @@
 import type { RecordingStopResult } from '../../shared/ipc-contract'
+import type { DiagnosticsLogger } from '../diagnostics/logger'
+import { redactLogText } from '../diagnostics/redact'
 
 export interface StoppableController {
   stop(): Promise<RecordingStopResult>
@@ -10,6 +12,7 @@ export interface RecordingHooks {
   afterSummary?: (id: string) => void
   afterSpeakers?: (id: string) => void
   afterDelete?: (id: string) => void
+  logger?: Pick<DiagnosticsLogger, 'warn'>
 }
 
 const inflightStops = new WeakMap<StoppableController, Promise<RecordingStopResult>>()
@@ -39,7 +42,12 @@ export async function runAfterSavedHook(hooks: RecordingHooks, id: string): Prom
   try {
     await hooks.afterSaved?.(id)
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Upload failed.'
-    console.warn(message)
+    const raw = error instanceof Error ? error.message : 'Upload failed.'
+    const redacted = redactLogText(raw)
+    if (hooks.logger) {
+      hooks.logger.warn('recording', `afterSaved hook failed: ${redacted}`, { recordingId: id })
+    } else {
+      console.warn(redacted)
+    }
   }
 }

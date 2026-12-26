@@ -16,6 +16,8 @@ import {
   type RecordingHooks
 } from '../domains/recording/stop-coordinator'
 import { sanitizeCaptureDeviceSelection } from '../domains/settings/capture-prefs'
+import type { DiagnosticsLogger } from '../domains/diagnostics/logger'
+import { redactLogText } from '../domains/diagnostics/redact'
 import type { SettingsService } from '../domains/settings/settings-service'
 import {
   IPC,
@@ -31,6 +33,7 @@ import {
   type SettingsStatus
 } from '../shared/ipc-contract'
 import { parseSpeakerNames, requireProviderId, requireRecordingId } from './ipc-validation'
+import { registerLibraryActionIpc } from './library-actions-ipc'
 import type { RecordingController } from './recording-controller'
 
 export { stopRecording, type RecordingHooks }
@@ -85,10 +88,27 @@ export function registerAppIpc(
   settings: SettingsService,
   hooks: RecordingHooks = {},
   recovery: RecoveryNoticePort = { get: () => null, dismiss: () => undefined },
-  probePort: CaptureProbePort = {}
+  probePort: CaptureProbePort = {},
+  logger?: Pick<DiagnosticsLogger, 'warn'>
 ): void {
-  ipcMain.handle(IPC.recordingStart, () => controller.start())
-  ipcMain.handle(IPC.recordingStop, () => stopRecording(controller, hooks))
+  const logFailure = <T>(
+    scope: string,
+    action: string,
+    work: () => Promise<T>,
+    meta?: Record<string, unknown>
+  ): Promise<T> =>
+    work().catch((error: unknown) => {
+      const message = redactLogText(error instanceof Error ? error.message : String(error))
+      logger?.warn(scope, `${action} failed: ${message}`, meta)
+      throw error
+    })
+
+  ipcMain.handle(IPC.recordingStart, () =>
+    logFailure('capture', 'recording:start', () => controller.start())
+  )
+  ipcMain.handle(IPC.recordingStop, () =>
+    logFailure('capture', 'recording:stop', () => stopRecording(controller, hooks))
+  )
   ipcMain.handle(IPC.recordingStatus, () => controller.status())
   ipcMain.handle(IPC.recordingListDevices, () => listCaptureDevices())
   ipcMain.handle(IPC.recordingStartProbe, async (_event, input: unknown) => {
@@ -128,8 +148,14 @@ export function registerAppIpc(
   })
   ipcMain.handle(IPC.libraryTranscribe, async (event, id: unknown) => {
     const cleanId = requireRecordingId(id)
-    const detail = await withJobProgress(event, cleanId, 'transcribe', (report) =>
-      library.transcribe(cleanId, report)
+    const detail = await logFailure(
+      'library',
+      'library:transcribe',
+      () =>
+        withJobProgress(event, cleanId, 'transcribe', (report) =>
+          library.transcribe(cleanId, report)
+        ),
+      { recordingId: cleanId }
     )
     void hooks.afterTranscript?.(cleanId)
     await runAfterSavedHook(hooks, cleanId)
@@ -137,8 +163,14 @@ export function registerAppIpc(
   })
   ipcMain.handle(IPC.librarySummarize, async (event, id: unknown) => {
     const cleanId = requireRecordingId(id)
-    const detail = await withJobProgress(event, cleanId, 'summarize', (report) =>
-      library.summarize(cleanId, report)
+    const detail = await logFailure(
+      'library',
+      'library:summarize',
+      () =>
+        withJobProgress(event, cleanId, 'summarize', (report) =>
+          library.summarize(cleanId, report)
+        ),
+      { recordingId: cleanId }
     )
     void hooks.afterSummary?.(cleanId)
     await runAfterSavedHook(hooks, cleanId)
@@ -153,6 +185,7 @@ export function registerAppIpc(
     await library.delete(cleanId, { removeCloud })
     void hooks.afterDelete?.(cleanId)
   })
+  registerLibraryActionIpc(library, logger)
   ipcMain.handle(IPC.settingsGet, (): Promise<SettingsStatus> => settings.status())
   ipcMain.handle(IPC.settingsSetVoiceDefault, (_event, provider: unknown) =>
     settings.setVoiceDefault(requireProviderId(provider))
@@ -200,13 +233,15 @@ export function registerAppIpc(
     if (typeof proxyUrl !== 'string') {
       return Promise.reject(new Error('Enter an organization proxy URL.'))
     }
-    return settings.discoverProxy(proxyUrl)
+    return logFailure('proxy', 'settings:discoverProxy', () => settings.discoverProxy(proxyUrl))
   })
   ipcMain.handle(IPC.settingsConnectProxy, (_event, proxyUrl: unknown) => {
     if (proxyUrl !== undefined && proxyUrl !== null && typeof proxyUrl !== 'string') {
       return Promise.reject(new Error('Enter an organization proxy URL.'))
     }
-    return settings.connectProxy(typeof proxyUrl === 'string' ? proxyUrl : undefined)
+    return logFailure('proxy', 'settings:connectProxy', () =>
+      settings.connectProxy(typeof proxyUrl === 'string' ? proxyUrl : undefined)
+    )
   })
   ipcMain.handle(IPC.settingsCancelProxyConnect, (): Promise<SettingsStatus> =>
     settings.cancelProxyConnect()
@@ -239,6 +274,12 @@ export function registerAppIpc(
   ipcMain.handle(IPC.settingsCompleteOnboarding, (): Promise<SettingsStatus> =>
     settings.completeOnboarding()
   )
+  ipcMain.handle(IPC.settingsSetShowConsentReminder, (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') {
+      return Promise.reject(new Error('Choose whether the recording consent reminder is on.'))
+    }
+    return settings.setShowConsentReminder(enabled)
+  })
 }
 
 function parseSilenceAutoStop(input: unknown): { enabled: boolean; seconds: number } | null {

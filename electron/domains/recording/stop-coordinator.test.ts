@@ -55,4 +55,31 @@ describe('stopRecording coordinator', () => {
     expect(warn).toHaveBeenCalledWith('Drive offline')
     warn.mockRestore()
   })
+
+  it('logs redacted afterSaved failures to the diagnostics logger when provided', async () => {
+    const logger = { warn: vi.fn() }
+    const controller = {
+      stop: vi.fn(async () => ({
+        outPath: '/tmp/rec-3/audio.mp3',
+        id: 'rec-3',
+        durationMs: 4_000,
+        bytes: 256,
+        captureMode: 'mix' as const
+      }))
+    }
+    const result = await stopRecording(controller, {
+      logger,
+      afterSaved: async () => {
+        throw new Error('Upload failed with Bearer secret_drive_tok and 1//0gGoogleRefreshToken123')
+      }
+    })
+    expect(result.id).toBe('rec-3')
+    expect(logger.warn).toHaveBeenCalledTimes(1)
+    const [scope, msg, meta] = logger.warn.mock.calls[0]!
+    expect(scope).toBe('recording')
+    expect(msg).toContain('afterSaved hook failed:')
+    expect(msg).not.toContain('secret_drive_tok')
+    expect(msg).not.toContain('1//0gGoogleRefreshToken123')
+    expect(meta).toEqual({ recordingId: 'rec-3' })
+  })
 })

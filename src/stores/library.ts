@@ -8,6 +8,7 @@ import type {
   RecordingRecoveryNotice
 } from '../../electron/shared/ipc-contract'
 import { useMeetrec } from '@/composables/useMeetrec'
+import { messageFrom } from '@/lib/errors'
 import { elapsedLabel, nextJobView, type JobView } from '@/lib/job-progress'
 
 export const useLibraryStore = defineStore('library', () => {
@@ -213,8 +214,3 @@ export const useLibraryStore = defineStore('library', () => {
     remove
   }
 })
-
-function messageFrom(caught: unknown): string {
-  if (caught instanceof Error) return caught.message
-  return 'Something went wrong.'
-}
