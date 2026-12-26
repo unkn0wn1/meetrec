@@ -116,6 +116,7 @@ export const IPC = {
   settingsSetAutoRecord: 'settings:setAutoRecord',
   settingsSetSilenceAutoStop: 'settings:setSilenceAutoStop',
   settingsSetCaptureDevices: 'settings:setCaptureDevices',
+  settingsCompleteOnboarding: 'settings:completeOnboarding',
   recordingChanged: 'recording:changed',
   recordingRecovered: 'recording:recovered',
   recordingGetRecovered: 'recording:getRecovered',
@@ -342,6 +343,7 @@ export interface MeetrecApi {
     setAutoRecord: (enabled: boolean) => Promise<SettingsStatus>
     setSilenceAutoStop: (input: SilenceAutoStopInput) => Promise<SettingsStatus>
     setCaptureDevices: (input: CaptureDeviceSelection) => Promise<SettingsStatus>
+    completeOnboarding: () => Promise<SettingsStatus>
   }
   updater: {
     get: () => Promise<UpdateSnapshot>

@@ -74,6 +74,7 @@ export interface SettingsStatus {
   silenceAutoStop: boolean
   silenceAutoStopSeconds: number
   capture: CaptureDeviceSelection
+  onboardingCompleted: boolean
 }
 
 export interface SetModelInput {

@@ -86,7 +86,8 @@ const api: MeetrecApi = {
     setDestination: (destination) => ipcRenderer.invoke(IPC.settingsSetDestination, destination),
     setAutoRecord: (enabled) => ipcRenderer.invoke(IPC.settingsSetAutoRecord, enabled),
     setSilenceAutoStop: (input) => ipcRenderer.invoke(IPC.settingsSetSilenceAutoStop, input),
-    setCaptureDevices: (input) => ipcRenderer.invoke(IPC.settingsSetCaptureDevices, input)
+    setCaptureDevices: (input) => ipcRenderer.invoke(IPC.settingsSetCaptureDevices, input),
+    completeOnboarding: () => ipcRenderer.invoke(IPC.settingsCompleteOnboarding)
   },
   updater: {
     get: () => ipcRenderer.invoke(IPC.updaterGet),

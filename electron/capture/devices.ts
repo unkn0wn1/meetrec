@@ -3,6 +3,12 @@ import { listLinuxDevices, startLinuxAudioProbe } from './linux'
 import { listWindowsDevices, startWindowsAudioProbe } from './windows'
 
 export interface AudioProbeController {
+  reserveStart(): number
+  startReserved(
+    seq: number,
+    options: AudioProbeOptions,
+    platform?: NodeJS.Platform
+  ): Promise<boolean>
   start(options: AudioProbeOptions, platform?: NodeJS.Platform): Promise<boolean>
   stop(): Promise<void>
   isRunning(): boolean
@@ -33,7 +39,7 @@ export function createAudioProbeController(deps?: {
 }): AudioProbeController {
   const startPlatformProbe = deps?.startPlatformProbe ?? defaultStartPlatformProbe
   let activeProbe: AudioProbeHandle | null = null
-  let probeGeneration = 0
+  let opSeq = 0
 
   async function stopActive(): Promise<void> {
     const probe = activeProbe
@@ -43,34 +49,53 @@ export function createAudioProbeController(deps?: {
     }
   }
 
+  function reserveStart(): number {
+    opSeq += 1
+    return opSeq
+  }
+
+  async function startReserved(
+    mySeq: number,
+    options: AudioProbeOptions,
+    platform: NodeJS.Platform = process.platform
+  ): Promise<boolean> {
+    const isRecordingActive = options.isRecordingActive ?? deps?.isRecordingActive
+    if (opSeq !== mySeq || isRecordingActive?.()) {
+      return false
+    }
+
+    await stopActive()
+
+    if (opSeq !== mySeq || isRecordingActive?.()) {
+      return false
+    }
+
+    const handle = await startPlatformProbe(options, platform)
+
+    // Re-check after async spawn: if stop(), another reserveStart(), or recording:start ran
+    // while spawning, tear down the late handle immediately without disturbing a newer probe.
+    if (opSeq !== mySeq || isRecordingActive?.()) {
+      await handle.stop().catch(() => undefined)
+      return false
+    }
+
+    activeProbe = handle
+    return true
+  }
+
   return {
-    async start(
+    reserveStart,
+    startReserved,
+
+    start(
       options: AudioProbeOptions,
       platform: NodeJS.Platform = process.platform
     ): Promise<boolean> {
-      const isRecordingActive = options.isRecordingActive ?? deps?.isRecordingActive
-      const generation = ++probeGeneration
-      await stopActive()
-
-      if (generation !== probeGeneration || isRecordingActive?.()) {
-        return false
-      }
-
-      const handle = await startPlatformProbe(options, platform)
-
-      // Re-check after async spawn: if stop(), another start(), or recording:start ran
-      // while spawning, tear down the late handle immediately instead of installing it.
-      if (generation !== probeGeneration || isRecordingActive?.()) {
-        await handle.stop().catch(() => undefined)
-        return false
-      }
-
-      activeProbe = handle
-      return true
+      return startReserved(reserveStart(), options, platform)
     },
 
     async stop(): Promise<void> {
-      probeGeneration += 1
+      opSeq += 1
       await stopActive()
     },
 
@@ -88,6 +113,18 @@ export async function listCaptureDevices(
   if (platform === 'win32') return listWindowsDevices()
   if (platform === 'linux') return listLinuxDevices()
   return { platform, capture: [], render: [] }
+}
+
+export function reserveAudioProbeStart(): number {
+  return defaultProbeController.reserveStart()
+}
+
+export async function startReservedAudioProbe(
+  seq: number,
+  options: AudioProbeOptions,
+  platform: NodeJS.Platform = process.platform
+): Promise<boolean> {
+  return defaultProbeController.startReserved(seq, options, platform)
 }
 
 export async function startAudioProbe(

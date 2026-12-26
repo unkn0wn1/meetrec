@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { ProviderCardStatus } from '../../electron/shared/ipc-contract'
+import OrgSignInForm from '@/components/OrgSignInForm.vue'
 import { Button } from '@/components/ui/button'
 import { useSettingsStore } from '@/stores/settings'
 
@@ -89,35 +90,7 @@ async function saveOpenAi(): Promise<void> {
   </div>
 
   <div v-else-if="card.credential === 'org-proxy-oauth'" class="flex flex-col gap-3">
-    <p class="text-sm text-muted-foreground">
-      Sign in through your organization’s MeetRec proxy. No raw API keys are stored on this device.
-    </p>
-    <p v-if="settings.proxy.baseUrl" class="break-all text-xs text-muted-foreground">
-      {{ settings.proxy.baseUrl }}
-    </p>
-    <div class="flex gap-2">
-      <Button
-        v-if="settings.proxy.baseUrl"
-        :disabled="settings.saving || settings.proxy.connectPending"
-        @click="settings.connectProxy()"
-      >
-        {{ settings.proxy.connectPending ? 'Waiting for browser…' : 'Sign in' }}
-      </Button>
-      <Button
-        v-if="settings.proxy.connectPending"
-        variant="outline"
-        @click="settings.cancelProxyConnect()"
-      >
-        Cancel
-      </Button>
-      <Button
-        variant="outline"
-        :disabled="settings.saving || !card.configured"
-        @click="settings.signOutProxy()"
-      >
-        Sign out
-      </Button>
-    </div>
+    <OrgSignInForm :configured="card.configured" mode="settings" input-id="settings-org-address" />
   </div>
 
   <div v-else-if="card.credential === 'openai-key'" class="flex flex-col gap-3">

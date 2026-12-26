@@ -57,6 +57,7 @@ export interface AppSettings {
   capture: CaptureDevicePrefs
   meetingSearch: MeetingSearchPrefs
   proxy: StoredProxySettings | null
+  onboardingCompleted: boolean
 }
 
 export interface ParsedAppSettings {
@@ -76,7 +77,8 @@ export function defaultAppSettings(): AppSettings {
     silenceAutoStopSeconds: SILENCE_AUTO_STOP_SECONDS_DEFAULT,
     capture: defaultCaptureDevicePrefs(),
     meetingSearch: defaultMeetingSearchPrefs(),
-    proxy: null
+    proxy: null,
+    onboardingCompleted: false
   }
 }
 
@@ -137,7 +139,8 @@ export function parseAppSettings(
         silenceAutoStopSeconds: general.silenceAutoStopSeconds,
         capture: capture.prefs,
         meetingSearch: meeting.prefs,
-        proxy: proxy.proxy
+        proxy: proxy.proxy,
+        onboardingCompleted: general.onboardingCompleted
       },
       legacy: true
     }
@@ -154,7 +157,8 @@ export function parseAppSettings(
     silenceAutoStopSeconds: general.silenceAutoStopSeconds,
     capture: capture.prefs,
     meetingSearch: meeting.prefs,
-    proxy: proxy.proxy
+    proxy: proxy.proxy,
+    onboardingCompleted: general.onboardingCompleted
   }
   const legacy =
     general.legacy ||
@@ -173,19 +177,24 @@ function generalPrefs(record: Record<string, unknown>): {
   autoRecord: boolean
   silenceAutoStop: boolean
   silenceAutoStopSeconds: number
+  onboardingCompleted: boolean
   legacy: boolean
 } {
   const destination = parseDestination(record.destination)
   const autoRecord = record.autoRecord === true
+  const onboardingCompleted = record.onboardingCompleted === true
   const silence = silencePrefs(record)
   return {
     destination,
     autoRecord,
     silenceAutoStop: silence.enabled,
     silenceAutoStopSeconds: silence.seconds,
+    onboardingCompleted,
     legacy:
       (record.destination !== undefined && record.destination !== destination) ||
       (record.autoRecord !== undefined && typeof record.autoRecord !== 'boolean') ||
+      (record.onboardingCompleted !== undefined &&
+        typeof record.onboardingCompleted !== 'boolean') ||
       silence.legacy
   }
 }

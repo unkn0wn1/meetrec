@@ -25,6 +25,7 @@ import {
   resolveRoleAuth,
   runLiveValidation,
   runProviderTest,
+  runSettingsMigration,
   toSecretsView
 } from './provider-probe-runner'
 import { readProviderToken } from './provider-token'
@@ -167,8 +168,14 @@ export class SettingsService {
   }
 
   async signOutProxy(): Promise<SettingsStatus> {
-    await this.proxy.signOut(await this.loadSettings())
+    const [settings, managed] = await Promise.all([this.loadSettings(), this.managedConfig()])
+    const fallback = await this.proxy.signOut({
+      settings,
+      managed,
+      saveSettings: (next) => this.saveSettings(next)
+    })
     this.clearCard('org-proxy')
+    if (fallback && !this.live.has(fallback)) await this.checkLive(fallback)
     return this.snapshot()
   }
 
@@ -227,6 +234,12 @@ export class SettingsService {
       s.capture.micId === capture.micId && s.capture.renderId === capture.renderId
         ? null
         : { ...s, capture }
+    )
+  }
+
+  async completeOnboarding(): Promise<SettingsStatus> {
+    return this.patchSettings((s) =>
+      s.onboardingCompleted ? null : { ...s, onboardingCompleted: true }
     )
   }
 
@@ -335,15 +348,18 @@ export class SettingsService {
 
   private migrateIfNeeded(): Promise<void> {
     if (this.migrated) return Promise.resolve()
-    if (!this.migrating) {
-      this.migrating = (async () => {
-        const parsed = await readAppSettings(this.deps.userDataDir(), this.proxyUrlOptions())
-        if (parsed.legacy) await this.saveSettings(parsed.settings)
+    this.migrating ??= runSettingsMigration({
+      userDataDir: this.deps.userDataDir(),
+      secrets: this.deps.secrets,
+      env: this.env(),
+      isPackaged: this.isPackaged()
+    })
+      .then(() => {
         this.migrated = true
-      })().finally(() => {
+      })
+      .finally(() => {
         this.migrating = null
       })
-    }
     return this.migrating
   }
 
@@ -365,23 +381,15 @@ export class SettingsService {
     })
   }
 
-  private async secretView(): Promise<StoredSecretsView> {
-    return toSecretsView(await this.deps.secrets.readBag())
-  }
+  private secretView = async (): Promise<StoredSecretsView> =>
+    toSecretsView(await this.deps.secrets.readBag())
 
-  private proxyUrlOptions(): { isPackaged: boolean; env: NodeJS.ProcessEnv } {
-    return { isPackaged: this.isPackaged(), env: this.env() }
-  }
+  private proxyUrlOptions = (): { isPackaged: boolean; env: NodeJS.ProcessEnv } => ({
+    isPackaged: this.isPackaged(),
+    env: this.env()
+  })
 
-  private isPackaged(): boolean {
-    return this.deps.isPackaged ?? true
-  }
-
-  private env(): NodeJS.ProcessEnv {
-    return this.deps.env ?? process.env
-  }
-
-  private now(): number {
-    return this.deps.now?.() ?? Date.now()
-  }
+  private isPackaged = (): boolean => this.deps.isPackaged ?? true
+  private env = (): NodeJS.ProcessEnv => this.deps.env ?? process.env
+  private now = (): number => this.deps.now?.() ?? Date.now()
 }

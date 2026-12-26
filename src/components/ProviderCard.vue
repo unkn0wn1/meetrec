@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { ProbeState, ProviderCardStatus, RoleProbe } from '../../electron/shared/ipc-contract'
 import ProviderCredentialFields from '@/components/ProviderCredentialFields.vue'
 import { Button } from '@/components/ui/button'
+import { formatOrgSignInError, isOrgLocked } from '@/lib/org-signin'
 import { useSettingsStore } from '@/stores/settings'
 
 const props = defineProps<{
@@ -10,10 +11,19 @@ const props = defineProps<{
 }>()
 
 const settings = useSettingsStore()
+const isOrgCard = computed(() => props.card.credential === 'org-proxy-oauth')
+const orgLocked = computed(() => isOrgLocked(settings.proxy))
+const cardTitle = computed(() => (isOrgCard.value ? 'Sign in with Organization' : props.card.label))
 const testing = computed(() => settings.testingProviderId === props.card.id)
-const showLiveOk = computed(() => props.card.live === 'ok' && !testing.value)
+const showLiveOk = computed(() => !isOrgCard.value && props.card.live === 'ok' && !testing.value)
 const showLiveBad = computed(
   () => props.card.live === 'bad' && !testing.value && props.card.liveMessage !== ''
+)
+const liveBadMessage = computed(() =>
+  isOrgCard.value ? formatOrgSignInError(props.card.liveMessage) : props.card.liveMessage
+)
+const showDefaultRadios = computed(
+  () => !orgLocked.value && (!isOrgCard.value || props.card.configured)
 )
 
 function onModel(role: 'voice' | 'ai', event: Event): void {
@@ -40,8 +50,8 @@ function probeLine(label: string, probe: RoleProbe): string {
 <template>
   <article class="glass flex flex-col gap-4 p-5">
     <div>
-      <h3 class="text-base font-semibold tracking-tight">{{ card.label }}</h3>
-      <p class="mt-1 text-sm text-muted-foreground">{{ card.statusLabel }}</p>
+      <h3 class="text-base font-semibold tracking-tight">{{ cardTitle }}</h3>
+      <p v-if="!isOrgCard" class="mt-1 text-sm text-muted-foreground">{{ card.statusLabel }}</p>
     </div>
 
     <p v-if="showLiveOk" class="flex items-center gap-2 text-sm" role="status">
@@ -49,12 +59,12 @@ function probeLine(label: string, probe: RoleProbe): string {
       {{ card.liveMessage }}
     </p>
     <p v-else-if="showLiveBad" class="text-sm text-destructive" role="status">
-      {{ card.liveMessage }}
+      {{ liveBadMessage }}
     </p>
 
     <ProviderCredentialFields :card="card" />
 
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div v-if="!isOrgCard" class="grid gap-3 sm:grid-cols-2">
       <label v-if="card.supportsVoice" class="flex flex-col gap-2 text-sm font-medium">
         Voice model
         <select
@@ -87,7 +97,7 @@ function probeLine(label: string, probe: RoleProbe): string {
       </label>
     </div>
 
-    <div class="flex flex-col gap-2">
+    <div v-if="showDefaultRadios" class="flex flex-col gap-2">
       <label v-if="card.supportsVoice" class="flex items-center gap-2 text-sm">
         <input
           type="radio"
@@ -112,7 +122,7 @@ function probeLine(label: string, probe: RoleProbe): string {
       </label>
     </div>
 
-    <div class="flex flex-col gap-2">
+    <div v-if="!isOrgCard" class="flex flex-col gap-2">
       <div>
         <Button :disabled="settings.saving" @click="settings.testProvider(card.id)">
           {{ testing ? 'Testing…' : 'Test' }}
