@@ -8,6 +8,14 @@ export interface OAuthTokenSet {
   tokenType: string
 }
 
+export interface ProxyOAuthTokenSet {
+  accessToken: string
+  refreshToken: string
+  expiresAt: number
+  accountEmail: string | null
+  accountName: string | null
+}
+
 export interface CalendarTokenSet {
   accessToken: string
   refreshToken: string
@@ -31,6 +39,7 @@ export interface SecretBag {
   xaiApiKey: string | null
   openaiApiKey: string | null
   xaiOAuth: OAuthTokenSet | null
+  proxyOAuth: ProxyOAuthTokenSet | null
   googleClientSecret: string | null
   googleConnections: GoogleConnection[]
   microsoftConnections: MicrosoftConnection[]
@@ -41,6 +50,7 @@ export function emptySecretBag(): SecretBag {
     xaiApiKey: null,
     openaiApiKey: null,
     xaiOAuth: null,
+    proxyOAuth: null,
     googleClientSecret: null,
     googleConnections: [],
     microsoftConnections: []
@@ -52,6 +62,7 @@ export function encodeSecretBag(bag: SecretBag): string {
     xaiApiKey: bag.xaiApiKey,
     openaiApiKey: bag.openaiApiKey,
     xaiOAuth: bag.xaiOAuth,
+    proxyOAuth: bag.proxyOAuth,
     googleClientSecret: bag.googleClientSecret,
     googleConnections: bag.googleConnections,
     microsoftConnections: bag.microsoftConnections
@@ -72,6 +83,7 @@ export function decodeSecretBag(raw: string): SecretBag | null {
     xaiApiKey: trimOrNull(record.xaiApiKey),
     openaiApiKey: trimOrNull(record.openaiApiKey),
     xaiOAuth: parseOAuth(record.xaiOAuth),
+    proxyOAuth: parseProxyOAuth(record.proxyOAuth),
     googleClientSecret: trimOrNull(record.googleClientSecret),
     googleConnections: parseGoogleConnections(record),
     microsoftConnections: parseMicrosoftConnections(record)
@@ -155,6 +167,23 @@ export function parseOAuth(value: unknown): OAuthTokenSet | null {
   if (!accessToken || !refreshToken) return null
   const tokenType = typeof record.tokenType === 'string' ? record.tokenType : 'Bearer'
   return { accessToken, refreshToken, expiresAt, tokenType }
+}
+
+export function parseProxyOAuth(value: unknown): ProxyOAuthTokenSet | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const accessToken = trimOrNull(record.accessToken)
+  const refreshToken = trimOrNull(record.refreshToken)
+  const expiresAt =
+    typeof record.expiresAt === 'number' && Number.isFinite(record.expiresAt) ? record.expiresAt : 0
+  if (!accessToken || !refreshToken) return null
+  return {
+    accessToken,
+    refreshToken,
+    expiresAt,
+    accountEmail: trimOrNull(record.accountEmail),
+    accountName: trimOrNull(record.accountName)
+  }
 }
 
 export function parseCalendarToken(value: unknown): CalendarTokenSet | null {

@@ -164,6 +164,22 @@ export function registerAppIpc(
   ipcMain.handle(IPC.settingsSignOutXaiOAuth, (): Promise<SettingsStatus> =>
     settings.signOutXaiOAuth()
   )
+  ipcMain.handle(IPC.settingsDiscoverProxy, (_event, proxyUrl: unknown) => {
+    if (typeof proxyUrl !== 'string') {
+      return Promise.reject(new Error('Enter an organization proxy URL.'))
+    }
+    return settings.discoverProxy(proxyUrl)
+  })
+  ipcMain.handle(IPC.settingsConnectProxy, (_event, proxyUrl: unknown) => {
+    if (proxyUrl !== undefined && proxyUrl !== null && typeof proxyUrl !== 'string') {
+      return Promise.reject(new Error('Enter an organization proxy URL.'))
+    }
+    return settings.connectProxy(typeof proxyUrl === 'string' ? proxyUrl : undefined)
+  })
+  ipcMain.handle(IPC.settingsCancelProxyConnect, (): Promise<SettingsStatus> =>
+    settings.cancelProxyConnect()
+  )
+  ipcMain.handle(IPC.settingsSignOutProxy, (): Promise<SettingsStatus> => settings.signOutProxy())
   ipcMain.handle(IPC.settingsValidate, (): Promise<SettingsStatus> => settings.validate())
   ipcMain.handle(IPC.settingsSetDestination, (_event, destination: unknown) => {
     if (destination !== 'local' && destination !== 'google' && destination !== 'microsoft') {

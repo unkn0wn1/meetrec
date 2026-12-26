@@ -1,4 +1,4 @@
-export const PROVIDER_IDS = ['xai-oauth', 'xai-key', 'openai'] as const
+export const PROVIDER_IDS = ['org-proxy', 'xai-oauth', 'xai-key', 'openai'] as const
 
 export type ProviderId = (typeof PROVIDER_IDS)[number]
 

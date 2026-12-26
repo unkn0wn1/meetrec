@@ -1,8 +1,9 @@
-import { app, BrowserWindow, powerMonitor, protocol, safeStorage, session } from 'electron'
+import { app, BrowserWindow, powerMonitor, protocol, safeStorage, session, shell } from 'electron'
 import { optimizer } from '@electron-toolkit/utils'
 import { stopAudioProbe } from '../capture'
 import type { CalendarService } from '../domains/calendar/service'
 import { removeUploadedCopies } from '../domains/cloud/remove'
+import { validateProxyUrl } from '../domains/providers/proxy-url'
 import { LibraryService } from '../domains/recording/library'
 import { createLibraryMigrationJob } from '../domains/recording/migration-job'
 import { recoverInterruptedRecordings } from '../domains/recording/recovery'
@@ -114,7 +115,17 @@ app.whenReady().then(() => {
   const settings = new SettingsService({
     secrets,
     userDataDir,
-    openExternal: (url) => openExternalOrThrow(url)
+    isPackaged: app.isPackaged,
+    warn: (message) => console.warn(message),
+    openExternal: (url) => openExternalOrThrow(url),
+    openProxyExternal: async (url) => {
+      const safe = validateProxyUrl(url, {
+        isPackaged: app.isPackaged,
+        allowPath: true,
+        allowQuery: true
+      })
+      await shell.openExternal(safe)
+    }
   })
   const controller = new RecordingController()
   const hooks: RecordingHooks = {}

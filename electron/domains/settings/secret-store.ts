@@ -7,6 +7,7 @@ import {
   emptySecretBag,
   encodeSecretBag,
   type OAuthTokenSet,
+  type ProxyOAuthTokenSet,
   type SecretBag
 } from './secret-codec'
 
@@ -127,6 +128,25 @@ export class SecretStore {
     })
   }
 
+  async readProxyOAuth(): Promise<ProxyOAuthTokenSet | null> {
+    return (await this.readBag()).proxyOAuth
+  }
+
+  async writeProxyOAuth(tokens: ProxyOAuthTokenSet): Promise<{ encrypted: boolean }> {
+    if (!tokens.accessToken.trim() || !tokens.refreshToken.trim()) {
+      throw new Error('Organization proxy sign-in did not return tokens.')
+    }
+    return this.update((bag) => {
+      bag.proxyOAuth = tokens
+    })
+  }
+
+  async clearProxyOAuth(): Promise<void> {
+    await this.update((bag) => {
+      bag.proxyOAuth = null
+    })
+  }
+
   private async writeRaw(payload: string): Promise<{ encrypted: boolean }> {
     const encrypted = this.deps.safeStorage.isEncryptionAvailable()
     const body = encrypted
@@ -174,6 +194,7 @@ function bagHasSecret(bag: SecretBag): boolean {
     bag.xaiApiKey ||
     bag.openaiApiKey ||
     bag.xaiOAuth ||
+    bag.proxyOAuth ||
     bag.googleClientSecret ||
     bag.googleConnections.length > 0 ||
     bag.microsoftConnections.length > 0

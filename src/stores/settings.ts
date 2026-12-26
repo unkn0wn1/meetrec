@@ -5,6 +5,8 @@ import {
   type ProviderCardStatus,
   type ProviderId,
   type ProviderRole,
+  type ProxyDiscoveryInfo,
+  type ProxySettingsView,
   type RecordingDestination,
   type SettingsStatus,
   SILENCE_AUTO_STOP_SECONDS_DEFAULT
@@ -26,6 +28,17 @@ export const useSettingsStore = defineStore('settings', () => {
   const verificationUrl = ref<string | null>(null)
   const oauthExpiresAt = ref<number | null>(null)
   const oauthIntervalSec = ref<number | null>(null)
+  const proxy = ref<ProxySettingsView>({
+    baseUrl: null,
+    orgName: null,
+    logoUrl: null,
+    capabilities: null,
+    accountEmail: null,
+    accountName: null,
+    connectPending: false,
+    connectError: null,
+    managed: null
+  })
   const destination = ref<RecordingDestination>('local')
   const autoRecord = ref(false)
   const silenceAutoStop = ref(false)
@@ -52,6 +65,7 @@ export const useSettingsStore = defineStore('settings', () => {
     verificationUrl.value = status.verificationUrl
     oauthExpiresAt.value = status.oauthExpiresAt
     oauthIntervalSec.value = status.oauthIntervalSec
+    proxy.value = status.proxy
     destination.value = status.destination
     autoRecord.value = status.autoRecord
     silenceAutoStop.value = status.silenceAutoStop
@@ -164,6 +178,28 @@ export const useSettingsStore = defineStore('settings', () => {
     await save(() => useMeetrec().settings.signOutXaiOAuth())
   }
 
+  async function discoverProxy(proxyUrl: string): Promise<ProxyDiscoveryInfo | null> {
+    try {
+      error.value = null
+      return await useMeetrec().settings.discoverProxy(proxyUrl)
+    } catch (caught) {
+      error.value = messageFrom(caught)
+      return null
+    }
+  }
+
+  async function connectProxy(proxyUrl?: string): Promise<void> {
+    await save(() => useMeetrec().settings.connectProxy(proxyUrl))
+  }
+
+  async function cancelProxyConnect(): Promise<void> {
+    await save(() => useMeetrec().settings.cancelProxyConnect())
+  }
+
+  async function signOutProxy(): Promise<void> {
+    await save(() => useMeetrec().settings.signOutProxy())
+  }
+
   async function setDestination(next: RecordingDestination): Promise<void> {
     if (next === destination.value) return
     await save(() => useMeetrec().settings.setDestination(next))
@@ -213,6 +249,7 @@ export const useSettingsStore = defineStore('settings', () => {
     verificationUrl,
     oauthExpiresAt,
     oauthIntervalSec,
+    proxy,
     destination,
     autoRecord,
     silenceAutoStop,
@@ -236,6 +273,10 @@ export const useSettingsStore = defineStore('settings', () => {
     startXaiOAuth,
     pollXaiOAuth,
     signOutXaiOAuth,
+    discoverProxy,
+    connectProxy,
+    cancelProxyConnect,
+    signOutProxy,
     setDestination,
     setAutoRecord,
     setSilenceAutoStop,

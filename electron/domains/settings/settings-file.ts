@@ -25,6 +25,10 @@ import {
   parseMeetingSearchPrefs,
   type MeetingSearchPrefs
 } from './meeting-search-prefs'
+import type { ProxyUrlValidationOptions } from '../providers/proxy-url'
+import { parseStoredProxySettings, type StoredProxySettings } from './proxy-settings'
+
+export type { StoredProxySettings }
 
 export interface ProviderModels {
   voice: string
@@ -52,6 +56,7 @@ export interface AppSettings {
   silenceAutoStopSeconds: number
   capture: CaptureDevicePrefs
   meetingSearch: MeetingSearchPrefs
+  proxy: StoredProxySettings | null
 }
 
 export interface ParsedAppSettings {
@@ -70,7 +75,8 @@ export function defaultAppSettings(): AppSettings {
     silenceAutoStop: false,
     silenceAutoStopSeconds: SILENCE_AUTO_STOP_SECONDS_DEFAULT,
     capture: defaultCaptureDevicePrefs(),
-    meetingSearch: defaultMeetingSearchPrefs()
+    meetingSearch: defaultMeetingSearchPrefs(),
+    proxy: null
   }
 }
 
@@ -97,7 +103,10 @@ function defaultModels(): Record<ProviderId, ProviderModels> {
   return models
 }
 
-export function parseAppSettings(raw: string): ParsedAppSettings {
+export function parseAppSettings(
+  raw: string,
+  proxyOptions?: ProxyUrlValidationOptions
+): ParsedAppSettings {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -112,6 +121,7 @@ export function parseAppSettings(raw: string): ParsedAppSettings {
   const modelCache = parseModelCache(record.modelCache)
   const capture = parseCaptureDevicePrefs(record.capture)
   const meeting = parseMeetingSearchPrefs(record.meetingSearch)
+  const proxy = parseStoredProxySettings(record.proxy, proxyOptions)
   if (!hasBoth) {
     const provider = isProviderId(record.provider) ? record.provider : DEFAULT_PROVIDER
     const general = generalPrefs(record)
@@ -126,7 +136,8 @@ export function parseAppSettings(raw: string): ParsedAppSettings {
         silenceAutoStop: general.silenceAutoStop,
         silenceAutoStopSeconds: general.silenceAutoStopSeconds,
         capture: capture.prefs,
-        meetingSearch: meeting.prefs
+        meetingSearch: meeting.prefs,
+        proxy: proxy.proxy
       },
       legacy: true
     }
@@ -142,12 +153,14 @@ export function parseAppSettings(raw: string): ParsedAppSettings {
     silenceAutoStop: general.silenceAutoStop,
     silenceAutoStopSeconds: general.silenceAutoStopSeconds,
     capture: capture.prefs,
-    meetingSearch: meeting.prefs
+    meetingSearch: meeting.prefs,
+    proxy: proxy.proxy
   }
   const legacy =
     general.legacy ||
     capture.legacy ||
     meeting.legacy ||
+    proxy.legacy ||
     record.voiceProviderId !== settings.voiceProviderId ||
     record.aiProviderId !== settings.aiProviderId ||
     !modelsMatch(record.models, settings.models) ||
@@ -326,19 +339,29 @@ export function settingsFilePath(userDataDir: string): string {
   return join(userDataDir, 'settings.json')
 }
 
-export async function readAppSettings(userDataDir: string): Promise<ParsedAppSettings> {
+export async function readAppSettings(
+  userDataDir: string,
+  proxyOptions?: ProxyUrlValidationOptions
+): Promise<ParsedAppSettings> {
   try {
-    return parseAppSettings(await readFile(settingsFilePath(userDataDir), 'utf8'))
+    return parseAppSettings(await readFile(settingsFilePath(userDataDir), 'utf8'), proxyOptions)
   } catch {
     return { settings: defaultAppSettings(), legacy: false }
   }
 }
 
-export function normalizeSettings(settings: AppSettings): AppSettings {
-  return parseAppSettings(JSON.stringify(settings)).settings
+export function normalizeSettings(
+  settings: AppSettings,
+  proxyOptions?: ProxyUrlValidationOptions
+): AppSettings {
+  return parseAppSettings(JSON.stringify(settings), proxyOptions).settings
 }
 
-export async function writeAppSettings(userDataDir: string, settings: AppSettings): Promise<void> {
-  const body = `${JSON.stringify(normalizeSettings(settings), null, 2)}\n`
+export async function writeAppSettings(
+  userDataDir: string,
+  settings: AppSettings,
+  proxyOptions?: ProxyUrlValidationOptions
+): Promise<void> {
+  const body = `${JSON.stringify(normalizeSettings(settings, proxyOptions), null, 2)}\n`
   await writeFile(settingsFilePath(userDataDir), body, 'utf8')
 }

@@ -2,7 +2,7 @@ import type { CredentialKind, ModelOption, ProviderRole } from '../../shared/ipc
 import { PROVIDER_IDS, type ProviderId } from './ids'
 import { OPENAI_CHAT_MODEL, OPENAI_STT_MODEL, XAI_CHAT_MODEL, XAI_STT_MODEL } from './models'
 
-export type ProviderFamily = 'xai' | 'openai'
+export type ProviderFamily = 'xai' | 'openai' | 'org-proxy'
 
 export interface ProviderDefinition {
   id: ProviderId
@@ -25,6 +25,16 @@ const OPENAI_VOICE = [option(OPENAI_STT_MODEL)]
 const OPENAI_AI = [option(OPENAI_CHAT_MODEL)]
 
 export const PROVIDER_REGISTRY: readonly ProviderDefinition[] = [
+  {
+    id: 'org-proxy',
+    label: 'Organization proxy',
+    family: 'org-proxy',
+    credential: 'org-proxy-oauth',
+    supportsVoice: true,
+    supportsAi: true,
+    voiceModels: OPENAI_VOICE,
+    aiModels: OPENAI_AI
+  },
   {
     id: 'xai-oauth',
     label: 'xAI sign-in',

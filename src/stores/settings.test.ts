@@ -41,6 +41,17 @@ function makeStatus(live: 'unknown' | 'ok' | 'bad', configured = true): Settings
     verificationUrl: null,
     oauthExpiresAt: null,
     oauthIntervalSec: null,
+    proxy: {
+      baseUrl: null,
+      orgName: null,
+      logoUrl: null,
+      capabilities: null,
+      accountEmail: null,
+      accountName: null,
+      connectPending: false,
+      connectError: null,
+      managed: null
+    },
     destination: 'local',
     autoRecord: false,
     silenceAutoStop: false,

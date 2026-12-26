@@ -11,8 +11,8 @@ import {
 } from './registry'
 
 describe('provider registry', () => {
-  it('lists the three current providers in settings order', () => {
-    expect(PROVIDER_IDS).toEqual(['xai-oauth', 'xai-key', 'openai'])
+  it('lists the current providers in settings order', () => {
+    expect(PROVIDER_IDS).toEqual(['org-proxy', 'xai-oauth', 'xai-key', 'openai'])
     expect(registryMatchesIds()).toBe(true)
     expect(PROVIDER_REGISTRY.map((row) => row.id)).toEqual([...PROVIDER_IDS])
   })
