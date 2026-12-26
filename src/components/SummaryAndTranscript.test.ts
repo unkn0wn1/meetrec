@@ -76,15 +76,29 @@ describe('SummaryPanel XSS safety and sticky action bar', () => {
     expect(wrapper.text()).toContain('Priya')
     expect(wrapper.text()).toContain('due Friday')
 
-    const buttons = wrapper.findAll('button')
+    const toolbar = wrapper.get('[role="toolbar"][aria-label="Summary actions"]')
+    expect(toolbar.classes()).toContain('min-h-10')
+    expect(toolbar.classes()).toContain('flex-wrap')
+    expect(toolbar.classes()).not.toContain('h-10')
+
+    const buttons = toolbar.findAll('button')
+    expect(buttons).toHaveLength(4)
+    for (const button of buttons) {
+      expect(button.classes()).toContain('whitespace-nowrap')
+      expect(button.classes()).toContain('shrink-0')
+    }
     const copySummaryBtn = buttons.find((b) => b.text().includes('Copy summary'))!
     const copyTranscriptBtn = buttons.find((b) => b.text().includes('Copy transcript'))!
     const saveFileBtn = buttons.find((b) => b.text().includes('Save as file'))!
     const showFolderBtn = buttons.find((b) => b.text().includes('Show in folder'))!
 
+    expect(copySummaryBtn.find('[data-reserve="Copy summary"]').exists()).toBe(true)
+    expect(copyTranscriptBtn.find('[data-reserve="Copy transcript"]').exists()).toBe(true)
+
     await copySummaryBtn.trigger('click')
     expect(writeText).toHaveBeenCalledWith(summary)
     expect(copySummaryBtn.text()).toBe('Copied')
+    expect(copySummaryBtn.find('[data-reserve="Copy summary"]').exists()).toBe(true)
 
     vi.advanceTimersByTime(2000)
     await nextTick()
@@ -93,6 +107,7 @@ describe('SummaryPanel XSS safety and sticky action bar', () => {
     await copyTranscriptBtn.trigger('click')
     expect(writeText).toHaveBeenCalledWith('[00:01:05] Priya: Hello everyone')
     expect(copyTranscriptBtn.text()).toBe('Copied')
+    expect(copyTranscriptBtn.find('[data-reserve="Copy transcript"]').exists()).toBe(true)
 
     await saveFileBtn.trigger('click')
     expect(exportSummary).toHaveBeenCalledWith('rec-1')

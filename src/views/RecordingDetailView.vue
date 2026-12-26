@@ -138,7 +138,7 @@ const panes = [
         <span class="font-mono tabular-nums">· {{ library.jobElapsed }}</span>
       </div>
 
-      <div class="grid gap-4 md:grid-cols-[11rem_1fr]">
+      <div class="grid gap-4 md:grid-cols-[9rem_1fr]">
         <nav class="flex flex-row gap-2 md:flex-col" aria-label="Recording sections">
           <Button
             v-for="item in panes"
@@ -150,7 +150,7 @@ const panes = [
             {{ item.label }}
           </Button>
         </nav>
-        <section class="glass p-5">
+        <section class="glass min-w-0 p-5">
           <PlaybackPanel
             v-if="pane === 'playback'"
             ref="playback"
